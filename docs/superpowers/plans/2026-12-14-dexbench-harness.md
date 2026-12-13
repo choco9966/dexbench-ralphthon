@@ -1,10 +1,10 @@
-# DexBench 랄프톤 트랙 2 — 자동 튜닝 하네스 구현 계획 (v1, 교차 검수 반영)
+# DexBench 랄프톤 트랙 2 — 자동 튜닝 하네스 구현 계획 (v1.1, 교차 검수 + /goal 운영 반영)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 대회 당일 GPU 서버에서 Codex가 사람 없이 "정책 수정 → DexBench 평가 → 실패 분석 → 재수정"을 돌리고, 여러 전략을 하나씩 순서대로 같은 행에서 평가할 수 있게 하는 **과제 독립적** 하네스를 오늘 만든다. l2 전용 정책 코드는 당일 Codex가 쓴다.
 
-**Architecture:** 실행기 하나(`harness/run.py`)가 전략 하나를 정해진 행에서 공식 `run_benchmark_cell.py`로 돌리고 결과를 장부에 쌓는다. 대기열(`harness/queue.py`)은 절대 마감 시각을 지키며 전략을 순서대로 돌린다. 자동 튜닝 루프(`harness/autotune.py`)는 `codex exec` 세션 하나를 이어 가며 실패 요약과 핵심 프레임을 넘긴다. 정책은 두 경로 중 현장 점검(G3)으로 고른다: **A. 컨테이너 안 정책**(공식 Astra 하네스의 팔 IK를 재사용) 또는 **B. 컨테이너 밖 정책 서버**(키트, 자체 IK).
+**Architecture:** 실행기 하나(`harness/run.py`)가 전략 하나를 정해진 행에서 공식 `run_benchmark_cell.py`로 돌리고 결과를 장부에 쌓는다. 대기열(`harness/queue.py`)은 절대 마감 시각을 지키며 전략을 순서대로 돌린다. 지휘자(`harness/conductor.py`)는 전략마다 Codex를 **`/goal` 목표 모드**로 띄우고(tmux), 목표 상태를 `~/.codex/goals_1.sqlite`에서 읽고, 장부를 보고 steer를 넣고, 전환 규칙(`prompts/STRATEGY_TRANSITION.md`)으로 다음 전략으로 넘긴다. 실험 루프 자체는 Codex가 `python -m harness.run`을 불러 돈다. 정책은 두 경로 중 현장 점검(G3)으로 고른다: **A. 컨테이너 안 정책**(공식 Astra 하네스의 팔 IK를 재사용) 또는 **B. 컨테이너 밖 정책 서버**(키트, 자체 IK).
 
 **Tech Stack:** Python 3.11, uv(+`uv.lock`), numpy, Pillow, requests, scipy, pytest, ffmpeg, `dexbench-policy-server` (DexBench `769724af8cbf24691aa0623af542e6aeb606af68` subdirectory), OpenAI Responses API, Codex CLI 0.162, gh, tmux.
 
@@ -18,6 +18,8 @@
 | v0 → v1 | Gemini (agy, plan 모드) 26항목 | `docs/reviews/2026-12-14-plan-v0-gemini.md` |
 | v0 → v1 | ChatGPT Web (GPT, High) 67항목 | 대화: chatgpt.com/c/6b1f28b6-d6d8-83e8-8496-4f5b1b1ca97c, 반영표 6절 |
 | v1 | Claude가 주요 주장을 DexBench 코드로 재확인 | 6절 "확인" 열 |
+| v1 → v1.1 | ChatGPT Web (GPT-6.2 High): /goal 목표문·운영 규칙·steer·전환 규칙 설계 | `docs/reviews/2026-12-14-goal-prompts-gpt62.md` |
+| v1.1 → | Astra(`gpt-6-astra`, codex exec) 실행자 관점 검토 — 11:16 이후 | 같은 파일 "남은 것" |
 
 ---
 
@@ -82,6 +84,10 @@
 
 holdout은 공식 Astra pilot 20행과 같은 행을 노린 것이다. 현장에서 S6 또는 `--prepare_only`의 `run_manifest.json` 행 목록으로 일치 여부를 확인한다. 발표 비교 표에는 "RLWRLD 공개 결과"와 "당일 직접 측정"을 구분해 적는다. 같은 행에서 전략 간 성공/실패가 뒤바뀐 사례를 함께 보고한다.
 
+**시간 상자 (GPT-6.2 제안, strategy.toml `time_box_min`)**: 10:30–10:45 관문 · S1 40분 · S2 35분 · S3 70분 · S4/S5/S6 조건부 30분 · 정리 20분. 랍스터 룰(11:30–12:30 무렵)에는 S2→S3가 conductor로 자동으로 이어진다. 현장 실행이 느리면 S1·S2 dev 횟수를 줄여서라도 S3에 smoke 1 + dev 1을 남긴다.
+
+**최종 평가 시간 (v1.1 추가):** 에피소드 2분이면 full 60행 = 120분, holdout 20행 = 40분 → 14:00 이후 90분에 둘 다 못 들어간다. 그래서 최종 평가는 **holdout 20행이 기본**, full은 `60 × sec_per_episode × 1.2 + holdout 시간`이 남은 시간에 들어갈 때만. 동결 시각은 고정 14:00이 아니라 `min(14:00, 15:05 − final_rows × sec_per_episode × 1.2 − 10분)`으로 G2 실측 뒤 계산한다.
+
 **플랜 B 판단(12:30):** 점수 0인지가 아니라 단계별 도달로 본다. 파지·들기까지 가면 l2 유지. IK 경로 자체가 안 되면 경로 A↔B 전환. h1은 l2 환경이 막혔을 때만.
 
 ## 4. 하네스 설계
@@ -108,12 +114,15 @@ harness/queue.py          절대 마감 시각 기반 순차 실행, 재개
 harness/budget.py         지속 비용 장부: 호출 전 예약, 호출 수 상한
 harness/astra.py          Responses API 동기 호출 → AstraResult(실패 사유 포함)
 harness/frames.py         mp4 → 핵심 프레임 PNG (ffmpeg)
-harness/autotune.py       codex exec 세션 이어가기, 경로 가드, best 태그
+harness/conductor.py      전략 순서대로 /goal 띄우기·상태 감시·steer·전환·마감 kill (대체: codex exec resume 루프)
+harness/guard.py          경로 가드(허용 밖 변경 되돌림) + best 태그
+prompts/                  /goal 목표문 템플릿·steer·전환 규칙 (오늘 작성 완료)
 strategies/s0-smoke/      HoldPose 재노출 + SlowFirst
+strategies/<id>/          strategy.toml(flags, max_smoke, max_dev, time_box_min, target 식), GOAL.md(템플릿 사본)
 scripts/onsite_check.sh   현장 관문 G1–G5
 docs/RUNBOOK.md           당일 시간표·체크리스트·제출 절차
 results/dev.jsonl         Codex에 보이는 장부 (커밋)
-results/holdout.jsonl     Codex에 안 보이는 장부 (autotune 프롬프트에서 제외)
+results/holdout.jsonl     Codex에 안 보이는 장부 (conductor 프롬프트·steer에서 제외)
 runs/                     실행 산출물 (gitignore)
 ```
 
@@ -222,6 +231,9 @@ def parse_rows(arena_dir: Path) -> list[dict]     # runs → rebuilds → episod
   - 같은 `run_key`가 `ok`로 있으면 실행하지 않음. git sha·모델 ID·flags 중 하나만 달라도 다른 키.
   - `timeout_s=1`에 가짜 docker가 멈추면 `status=="timeout"`이고 `pkill -f <run_id>` 호출이 기록됨.
   - fixture에서 성공 1·실패 1·미실행 1 → `planned=3, completed=2, successes=1`.
+  - CLI `python -m harness.run --strategy <id> --tier <t> [--task l2]`: `strategies/<id>/strategy.toml`에서 flags·path를 읽어 RunSpec을 만든다. holdout/full tier는 CLI에서 `--i-am-human` 없이는 거부(Codex가 못 돌리게).
+  - 실행 뒤 `runs/<run_id>/failures.md`: 행별 `success`, `policy_trace.jsonl`의 마지막 단계(APPROACH/GRASP/LIFT_VERIFY/EXTRACT/TRANSFER/LOWER/SETTLE)를 모아 "가장 먼저 실패한 단계별 건수" 표. trace가 없으면 단계는 UNKNOWN.
+  - 실행 중 60초마다 진행 한 줄을 stdout에 찍는다(Codex 셸 도구가 출력 없는 긴 명령을 끊는 경우 대비; 11:16 이후 실제 한도 확인).
 - [ ] `parse_rows` fixture는 현장 S0 결과로 교체(RUNBOOK 항목). 오늘은 저장소 코드에서 읽은 구조(`runs → rebuilds → episodes`, `success`, 행 식별 필드)로 만든다.
 
 ### Task 4: `harness/queue.py`
@@ -240,12 +252,21 @@ def parse_rows(arena_dir: Path) -> list[dict]     # runs → rebuilds → episod
 **Produces:** `key_frames(mp4: Path, out_dir: Path, n: int = 4) -> list[Path]`(시작·25%·50%·마지막, ffmpeg).
 - [ ] 시험: ffmpeg로 만든 2초 합성 mp4 → PNG 4장, 각 640×360 이하.
 
-### Task 7: `harness/autotune.py`
+### Task 7: `harness/guard.py` + `harness/conductor.py` (/goal 운영)
 
-**Consumes:** T3, T4, T6. **Produces:** `autotune(strategy: str, deadline: datetime, cfg, codex_bin: str = "codex", allowed: tuple[str, ...] = ("policy/", "strategies/<id>/")) -> list[RunRecord]`; `build_prompt(goal_md: str, dev_tail: list[RunRecord], failure_table: str) -> str`.
-- 루프: 첫 회 `codex exec -C <repo> -s danger-full-access -i <frames...> -o runs/<id>/codex_<i>.md "<prompt>"`, 이후 `codex exec resume --last ...`(같은 세션 이어가기). 매 회 뒤: `git diff --name-only`가 `allowed` 밖이면 그 파일 되돌리고 기록 → `uv run pytest` → dev 실행 → 이전 best보다 `successes`가 크면 커밋 후 `best/<id>` 태그 이동.
-- [ ] 시험(가짜 codex 스크립트): 프롬프트에 GOAL 전문·dev 장부 꼬리·실패 표가 있고 **holdout 장부 내용은 없음**; 가짜 codex가 `harness/run.py`를 건드리면 되돌려짐; dev 성공이 늘면 `best/<id>` 태그 이동, 줄면 그대로; 마감이 지나면 새 반복을 시작하지 않음.
-- [ ] Step: `codex exec --help`, `codex exec resume --help`로 플래그 확인 후 고정(오늘 Mac에서 실제 Codex로 "파일 하나 고치고 pytest 실행" 1회 시연).
+**Consumes:** T3, T4, T6, `prompts/`. **Produces:**
+- `guard.py`: `revert_outside(repo: Path, allowed: tuple[str, ...]) -> list[str]`(허용 밖 변경·새 파일을 되돌리고 경로 목록 반환, `runs/guard.log`에 기록); `maybe_tag_best(repo, strategy, record: RunRecord, ledger_path) -> bool`(유효 dev이고 successes가 그 전략 기존 최고보다 크면 커밋 후 `best/<strategy>` 태그 생성, 기존 태그는 `best/<strategy>@<n>`으로 보존). `harness.run`이 실행 전 `revert_outside`, dev 실행 뒤 `maybe_tag_best`를 부른다.
+- `conductor.py`: `render(template: str, values: dict) -> str`(`{{key}}` 치환, 빠진 키면 `KeyError`); `target_for(strategy: str, B: int | None) -> int`(S1 6, S2 `min(10,max(B+1,min(8,B+2)))`, S3 `min(10,max(B+1,min(9,B+2)))`, S4 `min(10,B+2)`, S5 3, S6 2; B가 None이면 S2 8·S3 9, S4는 실행 안 함); `GoalStore(db: Path).status(thread_id) -> str | None`(읽기 전용 sqlite, `thread_goals`); `decide(ctx: Ctx) -> Action`(`prompts/STRATEGY_TRANSITION.md` P0–P7을 그대로, 순수 함수); `Driver` 인터페이스 두 구현 — `TmuxGoalDriver`(tmux 세션에 `codex -m $ASTRA_CODEX_MODEL` 실행 → `/goal <한 줄>` + Enter 전송, steer는 `codex queue --thread <id> --message`), `ExecResumeDriver`(대체: `codex exec` 첫 회 + `codex exec resume --last` 반복); CLI `python -m harness.conductor --plan conductor.toml`(전략 순서, 마감).
+- 전송 문자열: GOAL 템플릿 → `render` → 줄바꿈을 공백으로 합친 한 줄. 같은 steer는 `(strategy, event, run_id)` 키로 1회만(`runs/conductor_state.json`).
+- 전환 전: `pkill -f <run_id>`로 평가 프로세스 정리 확인, HANDOFF.md 없으면 장부·태그로 최소 HANDOFF.md 생성.
+- [ ] 시험(가짜 codex·tmux·sqlite):
+  - `render`: 모든 키 치환, 빠진 키 `KeyError`; 결과에 `{{` 없음; `prompts/goals/*.md` 렌더 결과가 1,200자 이하이고 금지 표현(`GOAL_WRITING_RULES.md` 9항) 없음.
+  - `target_for`: B=4 → S2 6, S3 6; B=8 → S2 9, S3 10; B=None → S2 8, S3 9; B=9 → S4 10.
+  - `decide` 표 시험: now≥hard_stop → STOP_ALL; now≥freeze_at → FREEZE; status=complete → NEXT; usage_limited → HALT(`runs/ALERT` 기록); 유효 dev 2회 연속 개선 없음 → HANDOFF(STALLED); 같은 실패 3연속 → REPEATED_FAILURE 1회만(두 번째 폴링에선 안 보냄); planned=10/completed=9는 목표 달성으로 안 침; S4 진입은 위치 오차 실패 ≥3일 때만.
+  - `revert_outside`: 가짜 Codex가 `harness/run.py`·`results/dev.jsonl`·`prompts/x.md`를 고치면 되돌려지고, `policy/a.py`·`strategies/<id>/EXPERIMENTS.md`는 남음.
+  - `maybe_tag_best`: 5→6이면 태그, 6→6·6→5면 그대로, planned=10/completed=8이면 그대로.
+  - 프롬프트·steer 어디에도 `results/holdout.jsonl` 내용이 없음.
+- [ ] Step (11:16 이후, Mac 실제 Codex): `codex exec -m gpt-6-astra "/goal hello.txt에 hi를 쓰고 끝내라"`가 `thread_goals`에 행을 만드는지, `codex queue`가 실행 중 세션에 들어가는지, 10분짜리 `sleep` 명령을 셸 도구가 끝까지 기다리는지 확인 → 되는 쪽으로 Driver 기본값 고정, 결과를 이 절에 적는다.
 
 ### Task 8: S0 + 현장 관문 스크립트
 
@@ -260,12 +281,16 @@ def parse_rows(arena_dir: Path) -> list[dict]     # runs → rebuilds → episod
 
 ### Task 9: 전략 이슈·브랜치 S1–S6 (+ GR00T 보류 이슈)
 
-각 전략: GitHub 이슈 본문 = 가설, 켜는 기능, 완료 조건, 사용하는 행 tier, 금지 사항(4-4) → Gemini 검토 1회 → 반영 → 브랜치 `strategy/<id>`에 `strategies/<id>/GOAL.md`와 `strategy.toml`(flags)만 커밋 → 초안 PR.
-GOAL 완료 조건 예(S3): "dev 10행에서 S2 대비 successes 증가, Astra 호출 ≤ 6회/에피소드, 실패 유형 표 첨부, pytest 통과".
+각 전략: GitHub 이슈 본문 = 가설, 켜는 기능, 완료 조건, 사용하는 행 tier, 금지 사항(4-4) → Gemini 검토 1회 → 반영 → 브랜치 `strategy/<id>`에 `strategies/<id>/GOAL.md`(`prompts/goals/<id>.md` 사본)와 `strategy.toml`(flags, `max_smoke`, `max_dev`, `time_box_min`, 진입 조건)만 커밋 → 초안 PR.
+완료 조건과 상한은 `prompts/goals/`·`prompts/STRATEGY_TRANSITION.md`가 기준(예: S3 smoke≤3·dev≤3, 에피소드당 Astra≤2회, target=`min(10,max(B+1,min(9,B+2)))`).
+
+### Task 11: Astra 실행자 검토 (11:16 이후)
+
+- [ ] `codex exec -m gpt-6-astra -s read-only -C <repo>`로 `AGENTS.md`, `prompts/` 전체, 계획 3·4절을 읽게 하고 "네가 이 /goal을 받아 무인으로 돈다면 헷갈리거나 멈출 지점 5개, 고칠 문장(원문→수정문), 빠진 정보"를 묻는다. 답을 `docs/reviews/2026-12-14-goal-prompts-astra.md`에 저장, 반영표 작성 → `prompts/` 수정 → T7 렌더 시험 재통과.
 
 ### Task 10: `docs/RUNBOOK.md`
 
-시간표(08:30–15:30, 정책 동결 14:00–14:30, 최종 평가 14:30–15:05, 제출 15:05–15:30), 1절 확인 목록, 관문 실행 순서, 경로 A/B 결정 기준, 12:30 판단 기준(3절), 최종 평가 명령(holdout → 가능하면 full + 공식 채점기), best 태그로 제출하는 절차, 포스터 표 만드는 명령.
+시간표(08:30–15:30, 정책 동결 14:00–14:30, 최종 평가 14:30–15:05, 제출 15:05–15:30), 1절 확인 목록, 관문 실행 순서, 경로 A/B 결정 기준, 12:30 판단 기준(3절), 최종 평가 명령(holdout 20행 기본 → 실측 `sec_per_episode`로 들어갈 때만 full + 공식 채점기), 동결 시각 계산식(3절), best 태그로 제출하는 절차, 포스터 표 만드는 명령.
 
 ---
 
@@ -289,7 +314,7 @@ G=Gemini 항목 번호, C=ChatGPT 항목 번호. 확인 = Claude가 DexBench 코
 | 에피소드 경계 휴리스틱 한계 (G13, C19, C57) | 수용: 경로 A면 불필요, B면 재진입 가능 상태 기계 | `remote_joint_policy.py` reset 미전달 | 4-1 |
 | 영상 경로만 넘기면 Codex가 못 봄 (G14, C64) | 수용: 핵심 프레임 PNG `-i` | `codex exec -i` | T6, T7 |
 | 전략별 브랜치·worktree 과설계 (G15, C28) | 부분 수용: worktree 제거, 공유 `policy/` + flags. **이슈=전략=브랜치는 사용자 요구라 유지** | — | 3절, 4-5 |
-| autotune 별도 루프 불필요 (G16, C31) | 부분 수용: 얇은 루프 + `codex exec resume`로 세션 유지(무인 시간 대비) | — | T7 |
+| autotune 별도 루프 불필요 (G16, C31) | v1.1: Codex /goal 목표 모드가 루프를 돌고, conductor는 감시·steer·전환만. 대체로 `codex exec resume` 루프 유지 | — | T7 |
 | mock_sim·queue·report·choose_async 과설계 (G17, C27, C30) | mock_sim·choose_async 삭제, 실제 키트 서버 통합 시험으로 대체. 대기열은 사용자 요구(순차 다전략)라 유지하되 요약 표를 합침 | — | T2, T4 |
 | 내장 IK 재사용 (G18, C35) | 수용: 경로 A 추천, 현장 G3로 확정 | `eef_arm_ik_controller.py` Pink IK | 4-1 |
 | 스테레오 S5 (G19, C38) | 수용(후순위, 실패 유형이 가리킬 때만). 단 "내부 파라미터 없음"은 사실 아님: `camera_catalog.py`에 있음 | `camera_catalog.py` | S4 |
