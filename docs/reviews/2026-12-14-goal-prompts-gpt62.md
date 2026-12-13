@@ -27,3 +27,45 @@
 ## 남은 것
 - [ ] `codex exec -m gpt-6-astra "/goal …"`가 목표를 만드는지, `codex queue`로 steer가 들어가는지 시험.
 - [ ] Astra에게 위 산출물 전체를 주고 "실행자로서" 헷갈릴 지점·고칠 문장을 받기 → 반영.
+
+## Gemini(agy, plan 모드) 교차 검수 — 2026-12-14 09:2x
+
+원문: `docs/reviews/2026-12-14-goal-prompts-gemini.md` (상위 8 + 모순 10 + 숫자 8 + 빠진 것 12). Claude 확인 후 처리:
+
+| 지적 | 처리 |
+|---|---|
+| 1-1 S2–S5에 "미달이어도 완료" 없음 | 수용: 모든 목표문에 완료 조건 (1)/(2) 문장 |
+| 1-2 가드가 블랙리스트처럼 쓰임 | 수용: AGENTS 규칙 4 화이트리스트(`policy/`, `tests/policy/`, `strategies/<id>/`), trace는 `DEXBENCH_TRACE_PATH`(runs/ 아래) |
+| 1-3 Karpathy 질문·중단 지시 잔존 | 수용: 목표 모드 우선순위 문단으로 ask/present/stop·caution 편향 전부 비활성 |
+| 1-4 상속·되돌리기 절차 | 수용: harness.run 자동 커밋, `git checkout best/<id> -- policy/`, 플래그는 strategy.toml |
+| 1-5 마감·동결 시각 전달 없음 | 수용: 목표문 `{{deadline_kst}}`·`{{freeze_at_kst}}`, `runs/conductor_state.json` |
+| 1-6 HANDOFF 14절 오기·YAML 불가 | 수용(확인: 실제 13절) — 한 줄 한 키 YAML 블록 |
+| 1-7 `python` vs `uv run` | 수용 |
+| 1-8 repeated_failure 정의·smoke 상한 충돌 | 수용 |
+| 2-1 dev-ext 허용 모순 | 수용: Codex는 smoke·dev만, dev-ext는 사람·최종 비교용 |
+| 2-2 S6 target·best·루프 모순 | 수용: S6 target 없음, best 없음, 루프 미적용 |
+| 2-3 S4·S5 진입 조건 불일치 | 수용: P6와 목표문 문구를 같은 기준으로 |
+| 2-4 h1 장부·명령 | 수용: `--task h1`, 장부 `task` 필드, `best/s5-h1-planb` |
+| 2-5 max_smoke/max_dev 도달 | 수용: dev 상한=종료, smoke 상한 뒤엔 dev만 |
+| 2-6 repeated_failure 뒤 종료 기준 | 수용: 다음 실행에서도 같은 첫 실패면 STALLED |
+| 2-7 ALERT vs BLOCKED, HANDOFF outcome 미사용 | 수용: ALERT는 계속, BLOCKED는 할 일 없을 때; P1이 outcome·blocker 읽음 |
+| 2-8 S6 진입 vs $40 | 수용: S6 진입은 < $40 |
+| 2-9 경로 A/B 전환 | 수용: 전환은 conductor·사람 몫으로 명시 |
+| 2-10 failures.md 경로 | 수용: `runs/<run_id>/` 통일 |
+| 3-1 `target_for(B=8)` 시험값 오류 | 수용(재계산: S3=9) — 계획 T7 시험 수정 |
+| 3-2 B=None 역전, B=10 | 수용: None→0으로 계산, B=10이면 S2–S4 SKIPPED |
+| 3-3/3-4/3-5 시간 상자 합·dev가 안 들어감 | 수용: 상자 = max(기본, 10분+smoke+dev), S3 몫을 동결 앞에 예약 |
+| 3-6 최종 평가 마감 15:05 vs 15:30 | 수용: 창은 14:00–15:05(65분), freeze_at 식 고정 |
+| 3-7 dev 2회 연속 기준 | 수용: "이 전략의 유효 dev 2회가 모두 B 이하" |
+| 3-8 S6 500자 미만 | 해소(재작성 후 664자) |
+| 4-1 커밋·원복 | 수용(1-4) |
+| 4-3 정책 진입점·플래그 스키마 | 부분: 플래그는 strategy.toml, 진입점은 현장 G3에서 정해 RUNBOOK에 |
+| 4-4 trace 스키마·실패 유형 열거형 | 수용: AGENTS 4절 |
+| 4-5 프레임 경로·도구 | 수용: `runs/<run_id>/frames/*.png`, 안 되면 failures.md |
+| 4-7 call_astra 명세·스킬 목록 | 부분: 시그니처는 T5 docstring, 스킬·인자 범위는 S3에서 Codex가 policy/에 정의(사전 l2 코드 금지 원칙) |
+| 4-8 장부 스키마·크래시 기록 | 수용: 모든 호출 기록, T3 |
+| 4-9 B 없을 때 baseline_ref | 수용: 시작 커밋, B=0 |
+| 4-10 outcome↔status 매핑 | 수용(2-7) |
+| 4-11 ExecResumeDriver 상태 | 수용: P1 정의 |
+| 4-12 report.json 키·delta 기준 | 수용: `sec_per_episode`, `policy_path`; delta는 이 전략 기존 최고 대비 |
+| 4-2, 4-6 | 4-2는 1-2로, 4-6 경로 B IK는 S1 목표문에 한 줄 |

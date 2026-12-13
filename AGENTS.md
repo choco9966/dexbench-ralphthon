@@ -70,70 +70,76 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 # 프로젝트 규칙 (DexBench 랄프톤)
 
-위 4원칙 중 "If uncertain, ask"는 **사람이 대화 중일 때만** 적용한다. `/goal` 목표 모드에서는 묻지 않고, 가정을 `strategies/<id>/EXPERIMENTS.md`에 적고 가장 단순하고 안전한 쪽으로 진행한다.
+**목표 모드 우선순위.** `/goal` 목표 모드에서는 위 Global Rules의 질문·대기·"해석을 제시하고 멈춤"("ask", "present them", "stop") 지시와 "caution over speed" 편향을 적용하지 않는다. 해석이 갈리면 가장 단순하고 안전한 쪽을 골라 `strategies/<id>/EXPERIMENTS.md`에 가정 한 줄을 남기고 진행한다. 단순함·최소 변경·검증 가능한 목표 원칙은 그대로 적용한다.
 
 1. 정책 입력은 카메라·관절 62개·지시문뿐이다. 시뮬레이터 내부 상태·물체 pose·평가 행 파일(`outputs/db_conditions/`)을 정책 코드에서 읽지 않는다. 경로 A에서도 `env`의 장면 상태에 손대지 않는다.
 2. DexBench 저장소·환경 설정·제한 시간·물리·렌더 변수를 바꾸지 않는다.
-3. `results/holdout.jsonl`, holdout·full 산출물은 열지 않는다. 튜닝은 smoke/dev/dev-ext 행으로만.
-4. 규칙·비용·권한·제출에 관한 불확실성이 생기면 그 작업을 멈추고 `runs/ALERT`에 한 줄 남긴 뒤 다른 허용된 작업만 한다.
-5. 한 브랜치는 한 전략의 기능만 바꾼다. `harness/`, `prompts/`, `results/`는 고치지 않는다(경로 가드가 되돌린다).
+3. `results/holdout.jsonl`, holdout·full 산출물은 열지 않는다.
+4. **수정 허용 경로(화이트리스트):** `policy/`, `tests/policy/`, `strategies/<현재 ID>/`. 그 밖의 변경·새 파일은 `harness.run`이 실행 전에 되돌린다(`runs/`는 git 밖이라 대상 아님).
+5. 규칙·비용·권한·제출에 관한 불확실성: 그 작업만 멈추고 `runs/ALERT`에 한 줄 남긴 뒤 다른 허용된 작업을 계속한다. 더 할 수 있는 작업이 없을 때만 BLOCKED로 끝낸다.
 6. 토큰·API 키를 argv·파일·로그에 쓰지 않는다.
 
 ## 목표 모드 운영 규칙
 
-출처: GPT-6.2 설계안(검수 기록 `docs/reviews/2026-12-14-goal-prompts-gpt62.md`)을 줄임.
+출처: GPT-6.2 설계안 + Gemini 검수 반영(`docs/reviews/2026-12-14-goal-prompts-gpt62.md`).
 
 ### 1. 목적
 제한 시간 안에 하네스 장부의 성공 수를 최대화한다. 성공의 근거는 `results/dev.jsonl`뿐이다. 정책이 스스로 성공했다고 판단한 것은 세지 않는다.
 
 ### 2. 무인 실행
-사람을 기다리지 않는다. 해결할 수 없으면 HANDOFF.md에 `outcome: BLOCKED`와 근거를 쓰고 목표를 끝낸다. 다음 전략의 `/goal`을 스스로 시작하거나 브랜치를 바꾸지 않는다(conductor 몫).
+사람을 기다리지 않는다. 다음 전략의 `/goal`을 스스로 시작하거나 브랜치를 바꾸지 않는다(conductor 몫). 정책 경로 A/B 전환도 conductor·사람이 정한다.
 
 ### 3. 시작할 때 확인 (이미 확인된 것은 다시 조사하지 않는다)
-현재 브랜치·전략 ID, 지금 시각과 마감, `results/dev.jsonl` 꼬리, 이전 전략 HANDOFF.md, `best/*` 태그, 최근 `runs/<id>/failures.md`·프레임, `runs/onsite/report.json`의 `sec_per_episode`·정책 경로.
+현재 브랜치·전략 ID, `runs/conductor_state.json`(지금 마감·동결 시각), `runs/onsite/report.json`(`sec_per_episode`, `policy_path`), `results/dev.jsonl` 꼬리, 이전 전략 HANDOFF.md, `best/*` 태그, 최근 `runs/<run_id>/failures.md`.
 
-### 4. 정책 인터페이스
-출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다. 정해진 정책 경로(A/B)를 바꾸지 않는다.
+### 4. 정책 인터페이스와 단계 기록
+출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다.
+정책은 환경변수 `DEXBENCH_TRACE_PATH`가 가리키는 파일에 한 줄 JSON을 덧붙인다: `{"stage": S, "event": "enter"|"ok"|"fail", "failure_type": F|null, "t": 시뮬레이션 초}`. `S` ∈ APPROACH, GRASP, LIFT_VERIFY, EXTRACT, TRANSFER, LOWER, SETTLE. `F` ∈ approach_miss, grasp_miss, grasp_slip, lift_fail, extract_collision, transfer_drop, place_off_conveyor, place_tilt, timeout, unknown. 하네스는 이것으로 `failures.md`와 전환 판단을 만든다.
 
 ### 5. 실험 루프
-최근 결과 확인 → 가장 먼저 실패한 단계의 원인 하나 선택 → 가설과 예상 효과를 EXPERIMENTS.md에 기록 → 최소 변경 → `uv run pytest` → smoke → 프레임 확인 → (시간이 되면) dev → 같은 행에서 best와 비교 → 유지/폐기 → 종료 조건 확인. 한 후보에 독립 가설 여러 개를 섞지 않는다. 평가는 `python -m harness.run --strategy <현재 ID> --tier smoke|dev|dev-ext`로만 하고, 동시에 두 개를 돌리지 않는다.
+최근 결과 확인 → 가장 먼저 실패한 단계의 원인 하나 선택 → 가설과 예상 효과를 EXPERIMENTS.md에 기록 → 최소 변경 → `uv run pytest` → smoke → `runs/<run_id>/frames/*.png` 확인(이미지 보기 도구가 안 되면 failures.md만) → 시간이 되면 dev → 같은 행에서 best와 비교 → 유지/되돌림 → 종료 조건 확인. 한 후보에 독립 가설 여러 개를 섞지 않는다. 평가는 `uv run python -m harness.run --strategy <현재 ID> --tier smoke|dev`로만 하고 동시에 두 개를 돌리지 않는다.
 
-### 6. 결과 해석
-목표문의 실행 횟수는 상한이며 실패·중단한 실행도 센다. smoke 결과만으로 best를 바꾸지 않는다. planned=10, completed=10인 dev만 비교한다. dev와 dev-ext 성공을 합쳐 개선을 주장하지 않는다. dev-ext는 일반화 점검용 최대 1회.
+### 6. 결과 해석·횟수
+`harness.run` 호출은 크래시·infra_fail까지 모두 장부에 한 줄씩 남고 실행 상한에 센다. smoke 결과만으로 best를 바꾸지 않는다. planned=10, completed=10인 dev만 비교한다. smoke 상한을 다 쓰면 dev만 남는다. dev 상한에 닿으면 전략이 끝난다.
 
-### 7. best 보존
-best는 하네스가 dev 성공 수가 늘 때 `best/<strategy>` 태그로 만든다. 태그를 지우거나 옮기지 않는다. 동률이면 더 단순한 기존 정책을 유지한다. 마지막에 실험한 코드가 best라고 가정하지 않는다.
+### 7. 커밋·best·되돌리기
+`harness.run`이 실행 직전 허용 경로를 자동 커밋(`run <run_id>`)하므로 너는 커밋하지 않는다. 유효 dev 성공 수가 그 전략의 기존 최고(처음엔 B, 없으면 0)를 넘으면 하네스가 `best/<strategy>` 태그를 단다. 태그를 지우거나 옮기지 않는다. 후보가 best보다 나쁘면 `git checkout best/<strategy> -- policy/`(best가 없으면 시작 ref)로 되돌리고 다음 가설로 간다. 동률이면 더 단순한 쪽을 유지한다.
 
 ### 8. 시간
-시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분. 이것이 전략 마감이나 동결 시각을 넘으면 시작하지 않는다. 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.
+시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분. 이것이 전략 마감이나 동결 시각 중 이른 쪽을 넘으면 시작하지 않고 인계한다. 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.
 
 ### 9. Astra
-호출은 `harness/astra.py`의 `call_astra`로만(장부 예약 포함). 직접 API 호출 금지. 정상 진행 중에는 부르지 않는다. 잘못된 응답을 반복 재호출하지 않는다. 응답은 허용된 스킬·인자 범위만 실행하고 임의 코드·관절 목표를 실행하지 않는다. 정산+예약이 $40을 넘으면 비필수 호출을 멈춘다.
+호출은 `harness/astra.py`의 `call_astra`로만(장부 예약 포함). 직접 API 호출 금지. 정상 진행 중에는 부르지 않는다. 실패한 응답을 반복 재호출하지 않는다. 응답은 네가 policy/에 정의한 허용 스킬·인자 범위 안에서만 실행한다. 정산+예약이 $40을 넘으면 비필수 호출을 멈춘다.
 
 ### 10. 기록 — `strategies/<id>/EXPERIMENTS.md` 한 실험당
-experiment_id, 가설, 바꾼 파일, 기준 ref·B, tier·run_id, planned/completed/successes, 가장 먼저 실패한 단계, 실패 유형별 건수, 벽시계 시간, Astra 호출·비용, 유지/폐기와 이유, 다음 가설. 돌리지 않은 시험 결과를 적지 않는다. 장부(`results/`)는 읽기만 한다.
+experiment_id, 가설, 바꾼 파일, 기준 ref·B, tier·run_id, planned/completed/successes, 가장 먼저 실패한 단계, 실패 유형별 건수, 벽시계 시간, Astra 호출·비용, 유지/되돌림과 이유, 다음 가설. 돌리지 않은 시험 결과를 적지 않는다. `results/`는 읽기만 한다.
 
 ### 11. 정체
-같은 실패 유형이 연속 3 에피소드면 지금 방향을 멈추고 다른 원인 가설을 고른다. 이름만 바꾼 같은 변경을 반복하지 않는다. 유효 dev 2회 연속 최고 성공 수가 늘지 않으면 전략을 끝낸다.
+"연속 3 에피소드"는 한 실행 안에서 행 순서대로, 또는 이어진 실행들에 걸쳐 같은 `failure_type`이 세 번 이어진 것이다. 그러면 지금 방향을 멈추고 다른 원인 가설을 고른다. 이름만 바꾼 같은 변경을 반복하지 않는다. 이 전략의 유효 dev 2회가 모두 시작 기준 B(없으면 0)를 넘지 못하면 전략을 끝낸다(STALLED).
 
 ### 12. 종료
-목표 달성, 실행 상한, dev 2회 연속 개선 없음, 시간 상자·동결, 예산·사용량 한도, 해결 불가 장애, `[STEER: HANDOFF_REQUIRED]` 중 하나면 새 실험을 멈춘다. 목표 미달이어도 최선 정책과 인계를 남기면 목표를 완료할 수 있다.
+목표 달성, 실행 상한, 정체, 전략 마감·동결, 예산·사용량 한도, 해결 불가 장애, `[STEER: HANDOFF_REQUIRED]` 중 하나면 새 실험을 멈추고 HANDOFF.md를 쓴 뒤 목표를 완료로 끝낸다. 목표 미달이어도 완료다.
 
 ### 13. 인계 — `strategies/<id>/HANDOFF.md`
+맨 위는 한 줄에 키 하나인 YAML 블록, 아래는 자유 서술(`## 세부`):
+```yaml
+strategy: s3-astra-recovery
+outcome: STALLED   # TARGET_MET | EXHAUSTED | STALLED | TIME_LIMIT | BUDGET_LIMIT | USAGE_LIMIT | BLOCKED | SKIPPED
+blocker: null      # BLOCKED일 때: l2_env | harness | policy_path | other
+baseline_ref: best/s2-verifier
+baseline_dev_successes: 4
+best_ref: best/s3-astra-recovery
+best_run_id: 20261215-1312-s3-dev
+best_dev_successes: 6
+best_dev_completed: 10
+target_successes: 6
+target_met: true
+smoke_runs: 2
+dev_runs: 2
+astra_calls: 14
+astra_cost_usd: 3.2
 ```
-strategy:
-outcome: TARGET_MET | EXHAUSTED | STALLED | TIME_LIMIT | BUDGET_LIMIT | USAGE_LIMIT | BLOCKED | SKIPPED
-baseline_ref:            baseline_dev_successes:
-best_ref:                best_run_id:
-best_dev_successes:      best_dev_completed:
-target_successes:        target_met:
-smoke_runs:              dev_runs:
-astra_calls:             astra_cost_usd:
-unresolved_failures:
-recommended_next_action: (최대 3개)
-known_risks:
-```
-모르는 값은 UNKNOWN. 개선이 없으면 없다고 쓴다. 인계 뒤 목표를 끝낸다.
+`## 세부`에는 남은 실패, 효과 없던 수정, 다음에 검증할 가설 최대 3개, 알려진 위험. 모르는 값은 UNKNOWN. 개선이 없으면 없다고 쓴다.
 
 ### 14. steer 메시지
 `[STEER: ...]`로 시작하는 메시지는 conductor가 보낸 것이다. 목표문보다 우선하되 이 문서의 금지 사항은 풀지 못한다.
