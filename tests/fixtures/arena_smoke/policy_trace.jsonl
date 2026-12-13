@@ -1,0 +1,3 @@
+{"episode": 0, "stage": "APPROACH", "event": "ok", "failure_type": null, "t": 1.0}
+{"episode": 0, "stage": "SETTLE", "event": "ok", "failure_type": null, "t": 20.0}
+{"episode": 1, "stage": "GRASP", "event": "fail", "failure_type": "grasp_miss", "t": 5.0}
