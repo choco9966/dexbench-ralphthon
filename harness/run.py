@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Literal, Mapping
 
 from harness import guard
+from harness.budget import Ledger
 
 Tier = Literal["smoke", "dev", "dev-ext", "holdout", "full"]
 SLICES: dict[str, dict[str, list[int]] | None] = {
@@ -40,6 +41,7 @@ PILOT_ROWS = 20
 TOKEN_ENV = "DEXBENCH_POLICY_API_TOKEN"
 TOKEN_PLACEHOLDER = "${oc.env:DEXBENCH_POLICY_API_TOKEN,null}"
 SERVER_CLIENT = "dexbench_arena_cosmos.policy.cosmos3_joint_policy.Cosmos3JointPolicy"
+ASTRA_LEDGER = "astra_ledger.jsonl"   # under the mounted outputs root, shared by host and container
 STAGES = ("APPROACH", "GRASP", "LIFT_VERIFY", "EXTRACT", "TRANSFER", "LOWER", "SETTLE")
 
 
@@ -147,7 +149,8 @@ def _paths(cfg: HarnessConfig, run_id: str) -> tuple[str, Path]:
 
 def build_argv(spec: RunSpec, cfg: HarnessConfig, run_id: str, git_sha: str) -> list[str]:
     out_c, _ = _paths(cfg, run_id)
-    env = ["-e", TOKEN_ENV, "-e", f"DEXBENCH_TRACE_PATH={out_c}/policy_trace.jsonl"]
+    env = ["-e", TOKEN_ENV, "-e", f"DEXBENCH_TRACE_PATH={out_c}/policy_trace.jsonl", "-e", f"DEXBENCH_RUN_ID={run_id}",
+           "-e", f"ASTRA_LEDGER_PATH={cfg.container_out_root}/{ASTRA_LEDGER}"]
     if os.environ.get("OPENAI_API_KEY"):
         env += ["-e", "OPENAI_API_KEY"]
     if spec.path == "inproc":
@@ -243,7 +246,7 @@ def _cached(cfg: HarnessConfig, tier: str, key: str) -> dict | None:
 class _Server:
     """The kit's policy server on the host (path B), with a throwaway token in a private temp file."""
 
-    def __init__(self, spec: RunSpec, cfg: HarnessConfig, token: str):
+    def __init__(self, spec: RunSpec, cfg: HarnessConfig, token: str, env: dict):
         self.dir = tempfile.mkdtemp(prefix="dexbench-token-")
         token_file = Path(self.dir) / "token"
         token_file.touch(mode=0o600)
@@ -251,7 +254,8 @@ class _Server:
         argv = [cfg.python_bin, "-m", "dexbench_policy_server", "--policy", spec.policy, "--port", str(cfg.server_port),
                 "--host", cfg.server_host, "--token-file", str(token_file),
                 "--option", f"flags={json.dumps(dict(spec.flags))}"]
-        self.proc = subprocess.Popen(argv, cwd=cfg.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.proc = subprocess.Popen(argv, cwd=cfg.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                     env=env)
         deadline = time.time() + 120
         while time.time() < deadline:
             line = self.proc.stdout.readline()
@@ -274,8 +278,11 @@ class _Server:
 
 def _attempt(spec: RunSpec, cfg: HarnessConfig, run_id: str, sha: str) -> tuple[str, str]:
     token = secrets.token_hex(16)
-    env = {**os.environ, TOKEN_ENV: token}
-    server = _Server(spec, cfg, token) if spec.path == "server" else None
+    _, out_h = _paths(cfg, run_id)
+    env = {**os.environ, TOKEN_ENV: token, "DEXBENCH_RUN_ID": run_id,
+           "DEXBENCH_TRACE_PATH": str(out_h / "policy_trace.jsonl"),
+           "ASTRA_LEDGER_PATH": str(cfg.host_out_root / ASTRA_LEDGER)}
+    server = _Server(spec, cfg, token, env) if spec.path == "server" else None
     try:
         proc = subprocess.Popen(build_argv(spec, cfg, run_id, sha), env=env,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -340,10 +347,12 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
         row.setdefault("failure_type", None)
     if undone:
         note = (note + "; " if note else "") + "guard reverted: " + " ".join(undone)
+    astra_calls, astra_usd = Ledger(cfg.host_out_root / ASTRA_LEDGER).run_totals(run_id)
     rec = RunRecord(run_key=key, run_id=run_id, spec={**asdict(spec), "flags": dict(spec.flags)}, git_sha=sha,
                     started=started, wall_s=round(time.time() - t0, 1), status=status, attempts=attempts,
                     planned=len(rows), completed=sum(r["success"] is not None for r in rows),
                     successes=sum(r["success"] is True for r in rows), rows=rows, out_dir=str(out_h), note=note,
+                    astra_calls=astra_calls, astra_usd=round(astra_usd, 4),
                     task=spec.task, tier=spec.tier, strategy=spec.strategy)
     run_dir = cfg.runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)

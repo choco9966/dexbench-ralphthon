@@ -1,0 +1,97 @@
+import json
+
+import numpy as np
+import pytest
+
+from harness.astra import AstraResult, call_astra
+from harness.budget import Ledger
+
+TOOLS = [{"type": "function", "name": "regrasp", "description": "retry the grasp",
+          "parameters": {"type": "object", "required": ["lateral_m"],
+                         "properties": {"lateral_m": {"type": "number", "minimum": -0.05, "maximum": 0.05}}}}]
+IMG = {"camera_palm_left": np.zeros((360, 640, 3), np.uint8)}
+
+
+def ok_response(name="regrasp", args=None, tin=1000, tout=50):
+    return {"output": [{"type": "function_call", "name": name, "arguments": json.dumps(args if args is not None else {"lateral_m": 0.01})}],
+            "usage": {"input_tokens": tin, "output_tokens": tout}}
+
+
+def test_reserve_settle_and_persistence(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=1.0, max_calls_per_run=10)
+    r = led.reserve("run1", 0.4)
+    assert r and abs(led.reserved() - 0.4) < 1e-9
+    led.settle(r, 0.1)
+    assert abs(led.spent() - 0.1) < 1e-9 and led.reserved() == 0
+    again = Ledger(tmp_path / "l.jsonl", max_usd=1.0, max_calls_per_run=10)
+    assert abs(again.spent() - 0.1) < 1e-9
+
+
+def test_reserve_refuses_over_budget_counting_open_reservations(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=1.0, max_calls_per_run=10)
+    assert led.reserve("a", 0.6)
+    assert led.reserve("a", 0.5) is None  # 0.6 open + 0.5 > 1.0
+    assert led.reserve("a", 0.4)
+
+
+def test_reserve_refuses_past_calls_per_run(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=100, max_calls_per_run=2)
+    assert led.reserve("a", 0.01) and led.reserve("a", 0.01)
+    assert led.reserve("a", 0.01) is None
+    assert led.reserve("b", 0.01)
+    assert led.calls("a") == 2
+
+
+def test_call_ok_and_settles_actual_cost(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-SECRETVALUE")
+    seen = {}
+
+    def transport(payload, timeout):
+        seen["payload"] = payload
+        return ok_response()
+
+    led = Ledger(tmp_path / "l.jsonl", max_usd=5, max_calls_per_run=10)
+    res = call_astra("sys", "user", IMG, TOOLS, run_id="r", ledger=led, model="m", transport=transport)
+    assert res.ok and res.reason == "ok" and res.tool == "regrasp" and res.args == {"lateral_m": 0.01}
+    assert res.usage["input_tokens"] == 1000
+    assert led.reserved() == 0 and led.spent() > 0
+    assert "SECRETVALUE" not in json.dumps(seen["payload"])
+    assert "SECRETVALUE" not in (tmp_path / "l.jsonl").read_text()
+    assert seen["payload"]["model"] == "m" and seen["payload"]["tool_choice"] == "required"
+    content = seen["payload"]["input"][1]["content"]
+    assert any(c["type"] == "input_image" and c["image_url"].startswith("data:image/png;base64,") for c in content)
+
+
+@pytest.mark.parametrize("response,reason", [
+    (ok_response(name="explode"), "schema"),
+    (ok_response(args={"lateral_m": 0.5}), "schema"),          # out of range
+    (ok_response(args={}), "schema"),                          # missing required
+    ({"output": [{"type": "message", "content": [{"type": "output_text", "text": "no"}]}],
+      "usage": {"input_tokens": 10, "output_tokens": 5}}, "refused"),
+])
+def test_bad_answers(tmp_path, response, reason):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=5, max_calls_per_run=10)
+    res = call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, model="m", transport=lambda p, t: response)
+    assert not res.ok and res.reason == reason and res.tool is None
+
+
+def test_budget_refusal_never_calls_transport(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=0.001, max_calls_per_run=10)
+    called = []
+    res = call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, model="m",
+                     transport=lambda p, t: called.append(1) or ok_response())
+    assert res.reason == "budget" and not called
+
+
+def test_timeout_and_http_errors(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=5, max_calls_per_run=10)
+
+    def slow(p, t):
+        raise TimeoutError("slow")
+
+    def broken(p, t):
+        raise OSError("HTTP Error 500")
+
+    assert call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, model="m", transport=slow).reason == "timeout"
+    assert call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, model="m", transport=broken).reason == "http"
+    assert led.reserved() == 0  # every reservation settled, conservatively at the estimate
