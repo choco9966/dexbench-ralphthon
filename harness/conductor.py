@@ -672,7 +672,8 @@ def steer_values(values: dict, strategy: str, mine: list[dict], action: "Action"
                  max_usd: float = 50.0) -> dict:
     """Every ``{{name}}`` the steer templates use, from the ledger and the clock."""
     named = action.key.rsplit(":", 1)[-1] if action.steer == "dev_result" else None  # the dev it reports
-    at = next((i for i in range(len(mine) - 1, -1, -1) if mine[i].get("run_id") == named), len(mine) - 1)
+    at = next((i for i in range(len(mine) - 1, -1, -1) if named is not None and mine[i].get("run_id") == named),
+              len(mine) - 1)
     last = mine[at] if mine else {}
     prev = mine[at - 1] if at >= 1 else {}
     earlier = [r["successes"] for r in mine if valid_dev(r) and r.get("run_id") != last.get("run_id")]

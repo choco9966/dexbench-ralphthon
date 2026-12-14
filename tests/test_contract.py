@@ -163,3 +163,12 @@ def test_clock_cli_prints_status(tmp_path):
     out = subprocess.run([sys.executable, "-m", "harness.clock"], cwd=tmp_path, env={**env, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))},
                          capture_output=True, text=True, check=True).stdout
     assert out.startswith("now ") and "no runs/conductor_state.json" in out
+
+
+def test_clock_status_ignores_another_days_or_broken_state():
+    from datetime import datetime
+    from harness.clock import KST, status_lines
+    now = datetime(2026, 12, 15, 10, 0, tzinfo=KST)
+    old = {"strategy": "s1-skills", "deadline_at": "2026-12-14T11:30:00+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}
+    assert "another day" in status_lines(old, now)[1]
+    assert "unreadable" in status_lines({"unreadable": True}, now)[1]

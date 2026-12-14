@@ -36,15 +36,23 @@ def status_lines(state: dict | None, now: datetime) -> list[str]:
     head = f"now {now:%Y-%m-%d %H:%M} KST"
     if not state:
         return [head, "no runs/conductor_state.json (no conductor deadline)"]
-    return [head, f"strategy {state.get('strategy')} deadline {_left(state['deadline_at'], now)}, "
-                  f"freeze {_left(state['freeze_at'], now)}"]
+    try:
+        if any(datetime.fromisoformat(state[k]).date() != now.date() for k in ("deadline_at", "freeze_at")):
+            return [head, "runs/conductor_state.json is from another day (no conductor deadline today)"]
+        return [head, f"strategy {state.get('strategy')} deadline {_left(state['deadline_at'], now)}, "
+                      f"freeze {_left(state['freeze_at'], now)}"]
+    except (KeyError, TypeError, ValueError):
+        return [head, "runs/conductor_state.json unreadable; try again in a few seconds"]
 
 
 def main() -> int:
     import json
     from pathlib import Path
     path = Path("runs/conductor_state.json")
-    state = json.loads(path.read_text()) if path.exists() else None
+    try:
+        state = json.loads(path.read_text()) if path.exists() else None
+    except (OSError, ValueError):  # the conductor may be rewriting it
+        state = {"unreadable": True}
     print("\n".join(status_lines(state, now_kst())))
     return 0
 
