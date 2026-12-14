@@ -10,10 +10,19 @@
 
 ## 1. 시간표
 
+세부 순서와 근거는 `docs/superpowers/plans/2026-12-14-site-bringup.md` 2절에 있고, 검수 기록은 `docs/reviews/2026-12-14-site-bringup-review.md`에 있다.
+
 | 시각 | 할 일 |
 |---|---|
-| 08:30–10:30 | 체크인·오프닝. 2절 확인 목록, 3절 설치 |
-| 10:30–10:45 | 4절 관문 G1–G5 |
+| 08:30 | 운영진에게 2절 질문(특히 사전 빌드 이미지). 3절 설치, P0 |
+| 08:35 | P2·P3를 백그라운드로 시작(자산 2.5 GB, 이미지 빌드) |
+| 08:40–09:30 | P1, G5, A0. 기다리는 동안 harness.toml·conductor.toml 작성 |
+| 09:20 | 기반 이미지 pull이 안 끝났으면 운영진에게 이미지 요청 |
+| 09:30 | P4 컨테이너 |
+| 09:40 | P5 시뮬레이터(Newton GPU 스모크, 첫 셰이더 컴파일 수 분) |
+| 10:00 | P6 l2 셀(prepare_only, 내장 HoldPose 1행) |
+| 10:10–10:30 | G1, G2/G3, G4(G5 통과 시) |
+| 10:30 | G6 에이전트 고리 |
 | 10:45 | 5절 conductor 시작(S1부터 자동) |
 | 11:30– | 랍스터 룰: 손대지 않는다. conductor가 전략을 넘긴다 |
 | 12:30 | 6절 판단(보기만, 필요할 때만 개입) |
@@ -21,57 +30,90 @@
 | 동결–15:05 | 7절 최종 평가 (holdout 20행 기본) |
 | 15:05–15:30 | 8절 제출·포스터 |
 
-## 2. 현장 확인 목록 (10:30 전)
+미리 정한 판단:
+- 10:30이 넘으면 남은 관문은 건너뛰고, 통과한 경로 하나로 conductor를 띄운다. 경로는 G3 통과면 A, 아니면 G2 통과면 B.
+- G6에서 tmux 드라이버가 5분 안에 goal을 못 띄우면 `conductor.toml`에 `driver = "exec"`를 넣고 G6을 한 번 더 돌린다.
+- P6(b)가 통과했는데 G2·G3가 실패하면 시뮬레이터가 아니라 우리 정책 경로 문제다. `runs/<run_id>/`의 서버 로그와 trace를 본다.
 
-1. GPU 종류(RT 코어 필요: RTX/L40 계열, A100/H100 불가), 컨테이너 이름, DexBench 경로, `outputs/` 마운트 위치.
-2. 랍스터 룰: 시간대, 노트북 조작 금지 범위, 원격 SSH 허용 여부.
-3. 사전 작성 코드 허용 범위. 과제 독립 하네스와 S0만 있다는 점을 설명한다.
-4. Astra 모델 ID·키·한도. Codex 크레딧과 같은 지갑인지. 토큰 단가를 `ASTRA_USD_PER_MTOK_IN/OUT`에 넣는다.
-5. 심사 기준과 제출 형식(셀, 행 수, 공식 채점기 필요 여부).
-6. 개발 중에 시뮬레이터 내부 상태를 열람해도 되는지. 우리 규칙은 "보지 않는다"이다.
+## 2. 현장 확인 목록 (08:30, 운영진)
 
-## 3. 설치
+1. GPU 제공 방식: R(SSH로 들어가는 원격 Linux, docker 권한 있음), L(현장 워크스테이션), M(이미 Isaac Sim 컨테이너 안이라 docker 없음). GPU 종류(RT 코어 필요: RTX/L40 계열, A100/H100 불가).
+2. DexBench 이미지가 미리 빌드돼 있는지(있으면 태그를 `IMAGE`로), 쓸 DexBench 커밋(없으면 `769724a`).
+3. 랍스터 룰: 시간대, 노트북 조작 금지 범위, 원격 SSH 허용 여부. Codex를 GPU 서버에서 돌려도 되는지.
+4. 사전 작성 코드 허용 범위. 과제 독립 하네스와 S0만 있다는 점을 설명한다.
+5. Astra 모델 ID·키·한도. Codex 크레딧과 같은 지갑인지. 토큰 단가를 `ASTRA_USD_PER_MTOK_IN/OUT`에 넣는다.
+6. 심사 기준과 제출 형식(셀, 행 수, 공식 채점기 필요 여부).
+7. 개발 중에 시뮬레이터 내부 상태를 열람해도 되는지. 우리 규칙은 "보지 않는다"이다.
+
+## 3. 설치 (GPU 호스트에서. 노트북은 SSH와 `tmux attach`만)
 
 ```bash
-git clone git@github.com:choco9966/dexbench-ralphthon.git && cd dexbench-ralphthon && uv sync
+git clone git@github.com:choco9966/dexbench-ralphthon.git && cd dexbench-ralphthon && uv sync && uv run pytest -q
 ```
 
 ```bash
-cp harness.example.toml harness.toml   # container, repo_in_container, host_out_root, container_out_root 수정
+export DEXBENCH_DIR=$HOME/DexBench IMAGE=dexbench_arena:external CONTAINER=dexbench
 ```
 
 ```bash
-cp conductor.example.toml conductor.toml   # model은 현장 Codex 모델 목록에서 확인
+scripts/site/preflight.sh P0
 ```
 
+```bash
+scripts/site/preflight.sh P2 && scripts/site/preflight.sh P3
+```
+
+```bash
+scripts/site/preflight.sh status
+```
+
+- `cp harness.example.toml harness.toml`. `USER`를 바꾸면 끝이다(경로는 이미지 기준으로 적혀 있음). `cp conductor.example.toml conductor.toml`. `model`은 현장 Codex 모델 목록에서 확인한다.
 - `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다. 같은 폴더에서 리허설을 했다면 `runs/conductor_*.json`, `runs/active_eval.json`, `runs/ALERT`, 리허설 태그(`best/*`, `start/*`)도 지운다. conductor는 다른 날짜의 상태 파일을 무시하지만, 태그는 남는다.
-- 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 키는 argv나 파일에 쓰지 않는다.
-- `codex login` 상태와 `/goal` 사용 가능 여부를 확인한다.
-- `tmux`가 있어야 한다(`which tmux`). 없고 설치도 못 하면 `conductor.toml`에 `driver = "exec"`를 넣는다(`codex exec` + resume, steer가 실행 사이에만 들어감).
+- 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 그래서 환경을 바꾼 뒤에는 `tmux -L dexbench kill-server`로 그 서버를 내린다. 키는 argv나 파일에 쓰지 않는다.
+- `codex login`(헤드리스 서버면 `codex login --device-auth`). 그다음 `scripts/site/preflight.sh A0`.
+- `ACCEPT_EULA=Y`는 NVIDIA 약관에 동의한 뒤에만 export한다(P4가 확인한다).
+- 시나리오 M(docker 없음): P3·P4를 건너뛴다. `harness.toml`의 `docker_bin`을 운영진이 알려 준 실행 방식에 맞춘다. 하네스 명령 형식은 `<docker_bin> exec [-u U -e K=V] -w <repo> <container> <cmd…>`다. 맞출 수 없으면 G 관문부터 사람이 판단한다.
+- 정책 코드는 이미지를 다시 빌드하지 않아도 매 실행에 반영된다. 경로 A는 실행마다 커밋 스냅숏을 `outputs/ours/code/<sha>`로 복사해 `PYTHONPATH` 앞에 붙이고, 경로 B는 호스트 프로세스다.
 
-## 4. 관문 (10:30–10:45)
+## 4. 단계별 스모크 (09:30–10:45)
+
+```bash
+scripts/site/preflight.sh --from P4
+```
+
+| 단계 | 확인하는 것 | 실패하면 |
+|---|---|---|
+| P4 | 컨테이너 기동(명령은 단일 문자열 `"exec sleep infinity"`), 실제 사용자로 HOME·`/tmp/Assets`·outputs 쓰기, 호스트↔컨테이너 파일 왕복과 소유자 | 출력의 `P4 FAIL` 줄을 따른다. 같은 이름의 남의 컨테이너는 지우지 않는다 |
+| P5 | `dexbench_arena` 등록, 공식 GPU 스모크(Newton = l2의 백엔드) | 드라이버·RTX → 운영진 |
+| P6 | l2 train `--prepare_only`, 내장 HoldPose 1행(`s0-builtin`, 우리 정책 코드 없음) | 고정 행(P2) 또는 장면·자산·카메라 |
 
 ```bash
 scripts/onsite_check.sh
 ```
 
-관문을 하나만 다시 돌릴 때는 `scripts/onsite_check.sh G3`처럼 이름을 준다. 결과는 `runs/onsite/report.json`에 쌓인다.
+```bash
+scripts/onsite_check.sh G6
+```
+
+관문 하나만 다시 돌릴 때는 `scripts/onsite_check.sh G3`처럼 이름을 준다. 관문은 항상 새로 실행한다(`--fresh`, 캐시를 쓰지 않음). 결과는 `runs/onsite/report.json`에 쌓인다.
 
 | 관문 | 내용 | 실패하면 |
 |---|---|---|
-| G1 | GPU 이름(RTX/L40), 컨테이너 실행 중, `outputs/db_conditions/` 있음 | 운영진에게 문의한다. 진행 불가 |
-| G2 | 경로 B(호스트 키트 서버) S0 smoke 2행, 프레임 밝기 ≥ 2, `sec_per_episode` 실측 | 컨테이너→호스트 주소(`server_host`)와 `--network host`를 확인한다 |
-| G3 | 경로 A(`policy.inproc.InprocPolicy`, 벤치 프로세스 안) S0 smoke | 경로 B로 간다. `policy_path`가 자동으로 B가 된다 |
-| G4 | `SlowFirst` 첫 응답 45 s에도 실행이 끝까지 감 | Astra 전략(S3)이 위험하다. conductor.toml에 `astra_ok = false` |
-| G5 | Astra 도구 호출 1회 | S3를 건너뛴다(자동) |
+| G1 | GPU 이름(RTX/L40), 컨테이너 실행 중, `outputs/db_conditions/` 있음 | P0·P4로 돌아간다 |
+| G2 | 경로 B(호스트 키트 서버) S0 smoke 2행, 프레임 밝기 ≥ 2와 대비(픽셀 표준편차 ≥ 2), `sec_per_episode` 실측 | 컨테이너→호스트 주소(`server_host`)와 `--network host`를 확인한다 |
+| G3 | 경로 A(`policy.inproc.InprocPolicy`, 벤치 프로세스 안) S0 smoke. G2가 실패하면 `sec_per_episode`를 여기서 잰다 | 경로 B로 간다. `policy_path`가 자동으로 B가 된다 |
+| G5 | Astra 도구 호출 1회(08:45에 미리) | S3를 건너뛴다(자동) |
+| G4 | `SlowFirst` 첫 응답 45 s에도 실행이 끝까지 감. G5가 실패했으면 건너뛴다 | Astra 전략(S3)이 위험하다. `conductor.toml`에 `astra_ok = false` |
+| G6 | `conductor.toml`의 모델·드라이버로 Codex를 띄워 `/goal`로 S0 smoke 1회 + HANDOFF. 장부 줄 +1, goal 완료(15분 이내). 이름을 줄 때만 돈다 | 결과의 `screen_tail`을 본다. tmux가 안 되면 `driver = "exec"`로 한 번 더 |
 
 - `sec_per_episode`는 (wall − 120 s)/에피소드로 잰 값이다. 첫 유효 dev(10행)가 끝나면 `runs/<run_id>` 벽시계로 다시 계산한다. 차이가 크면 `conductor.toml`에 `sec_per_episode`를 직접 적고 conductor를 다시 띄운다(재시작해도 이어서 돈다).
 - 첫 S1 smoke가 끝나면 한 번 확인한다: `runs/<run_id>/failures.md`의 행 순서가 영상(`runs/<run_id>/frames`)과 맞는지. trace의 N번째 에피소드를 N번째 결과 행에 붙이는 가정이 맞는지 보는 것이다.
+- 기동 중 실패한 S0 실행은 S5 진입 판단(`infra_rows`)에 들어가지 않는다. S1–S4 기록만 센다.
 
 ## 5. conductor 시작 (10:45)
 
 ```bash
-tmux new -s conductor 'uv run python -m harness.conductor --plan conductor.toml'
+tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -m harness.conductor --plan conductor.toml'
 ```
 
 - Codex 화면 보기: `tmux -L dexbench attach -t dexbench-s1-skills`. 읽기만 하고 빠져나올 때는 `C-b d`.

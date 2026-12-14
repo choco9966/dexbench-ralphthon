@@ -78,3 +78,26 @@ def test_a_stopped_leftover_shows_its_log(site):
     (tmp / "docker.log.started").touch()                               # a container from an earlier attempt
     done = _start(site, FAKE_STATE="dead")
     assert done.returncode == 1 and "missing operand" in done.stderr and "rm -f" in done.stderr
+
+
+PRE = REPO / "scripts/site/preflight.sh"
+
+
+def _pre(site, *args, **env):
+    dex, base, tmp = site
+    return subprocess.run(["bash", str(PRE), *args], capture_output=True, text=True, timeout=60,
+                          env={**base, "DEXBENCH_DIR": str(dex), "PREFLIGHT_LOGS": str(tmp / "logs"), **env})
+
+
+def test_p5_runs_the_newton_gpu_smoke_as_the_host_user(site):
+    _, _, tmp = site
+    done = _pre(site, "P5", FAKE_EXEC_STDOUT='SIMULATION_GPU_SMOKE={"ok": true}')
+    assert done.returncode == 0, done.stdout
+    smoke = [a for a in _log(tmp) if "/opt/dexbench-smoke-simulation.py" in a]
+    assert smoke and smoke[0][smoke[0].index("--presets") + 1] == "newton" and smoke[0][1] == "-u"
+    assert "PASS GPU smoke (newton)" in (tmp / "logs/steps.log").read_text()
+
+
+def test_from_stops_at_the_first_failed_step(site):
+    done = _pre(site, "--from", "P5", FAKE_EXEC_STDOUT="ImportError", FAKE_EXEC_RC="1")
+    assert done.returncode == 1 and "stopped at P5" in done.stdout and "== P6" not in done.stdout

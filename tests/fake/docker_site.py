@@ -24,6 +24,9 @@ if argv[0] == "run":
 if argv[0] == "logs":
     print("sleep: missing operand")
     sys.exit(0)
+if argv[0] == "exec" and "FAKE_EXEC_STDOUT" in os.environ:   # stand in for /isaac-sim/python.sh
+    print(os.environ["FAKE_EXEC_STDOUT"])
+    sys.exit(int(os.environ.get("FAKE_EXEC_RC", "0")))
 if argv[0] == "exec":
     rest, i = argv[1:], 0
     while rest[i].startswith("-"):
