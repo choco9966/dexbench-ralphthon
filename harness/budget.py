@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
 import time
 import uuid
@@ -36,6 +37,8 @@ class Ledger:
                 f.seek(0)
                 yield f
             finally:
+                f.flush()  # the line must reach the file before another process may read it
+                os.fsync(f.fileno())
                 fcntl.flock(f, fcntl.LOCK_UN)
 
     @staticmethod
@@ -78,7 +81,8 @@ class Ledger:
             events = self._events(f)
             spent, reserved = self._totals(events)
             calls = sum(1 for e in events if e.get("type") == "reserve" and e.get("run_id") == run_id)
-            if spent + reserved + est_usd > self.max_usd or calls >= self.max_calls_per_run:
+            if not math.isfinite(est_usd) or est_usd < 0 or spent + reserved + est_usd > self.max_usd \
+                    or calls >= self.max_calls_per_run:
                 return None
             res_id = uuid.uuid4().hex[:12]
             f.seek(0, os.SEEK_END)
@@ -87,7 +91,11 @@ class Ledger:
             return res_id
 
     def settle(self, res_id: str, usd: float, **info) -> None:
+        """A cost that is not a finite non-negative number is settled at what was reserved."""
         with self._locked() as f:
+            if not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd < 0:
+                usd = next((e["usd"] for e in self._events(f) if e.get("type") == "reserve" and e["id"] == res_id),
+                           0.0)
             f.seek(0, os.SEEK_END)
             f.write(json.dumps({"type": "settle", "id": res_id, "usd": usd, "t": time.time(), **info}) + "\n")
 

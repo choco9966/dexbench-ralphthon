@@ -95,3 +95,43 @@ def test_timeout_and_http_errors(tmp_path):
     assert call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, model="m", transport=slow).reason == "timeout"
     assert call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, model="m", transport=broken).reason == "http"
     assert led.reserved() == 0  # every reservation settled, conservatively at the estimate
+
+
+def test_ledger_refuses_nan_and_negative_and_settles_bad_cost_at_reservation(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl", max_usd=1.0)
+    assert led.reserve("a", float("nan")) is None and led.reserve("a", -1.0) is None
+    r = led.reserve("a", 0.3)
+    led.settle(r, float("nan"))
+    assert abs(led.spent() - 0.3) < 1e-9
+
+
+def test_ledger_lines_are_on_disk_when_the_lock_is_released(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl")
+    r = led.reserve("a", 0.1)
+    assert r in (tmp_path / "l.jsonl").read_text()
+
+
+@pytest.mark.parametrize("error", [ValueError("not json"), TypeError("x")])
+def test_unexpected_transport_errors_are_settled_not_raised(tmp_path, error):
+    led = Ledger(tmp_path / "l.jsonl")
+
+    def bad(payload, timeout):
+        raise error
+    res = call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, transport=bad)
+    assert res.reason == "http" and led.reserved() == 0 and led.spent() > 0
+
+
+def test_garbage_response_is_schema_and_estimate_has_a_floor(tmp_path):
+    led = Ledger(tmp_path / "l.jsonl")
+    res = call_astra("s", "u", IMG, TOOLS, run_id="r", ledger=led, est_usd=0.0,
+                     transport=lambda p, t: {"output": None})
+    assert res.reason == "refused" and led.reserved() == 0
+    first = json.loads((tmp_path / "l.jsonl").read_text().splitlines()[0])
+    assert first["usd"] > 0.01  # an agent cannot reserve 0
+
+
+def test_array_and_non_finite_arguments_are_checked(tmp_path):
+    from harness.astra import _valid
+    schema = {"type": "array", "items": {"type": "number"}, "maxItems": 2}
+    assert _valid([0.1, 0.2], schema) and not _valid("0.1", schema) and not _valid([1, 2, 3], schema)
+    assert not _valid(float("nan"), {"type": "number"}) and not _valid(float("inf"), {"type": "number", "maximum": 1})

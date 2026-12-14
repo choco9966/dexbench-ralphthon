@@ -12,6 +12,7 @@ import os
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from typing import Any, Literal, Mapping
 
 from harness import guard
 from harness.budget import Ledger
+from harness.clock import now_kst
 from harness.frames import run_frames
 
 SLICES: dict[str, dict[str, list[int]] | None] = {
@@ -346,6 +348,10 @@ def _kill_in_container(cfg: HarnessConfig, run_id: str) -> None:
         time.sleep(2 if signal == "-TERM" else 0)
 
 
+STOP = threading.Event()  # set on SIGTERM (the conductor stopping this run): kill the benchmark, keep the record
+ACTIVE = "active_eval.json"  # runs/ marker the conductor reads: which run is in flight, and its pid
+
+
 def _attempt(spec: RunSpec, cfg: HarnessConfig, run_id: str, sha: str, attempt: int) -> tuple[str, str]:
     token = secrets.token_hex(16)
     _, out_h = _out(cfg, run_id, attempt)
@@ -365,6 +371,11 @@ def _attempt(spec: RunSpec, cfg: HarnessConfig, run_id: str, sha: str, attempt: 
                                     stdout=log, stderr=subprocess.STDOUT)
             start = time.time()
             while proc.poll() is None:
+                if STOP.is_set():
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    _kill_in_container(cfg, run_id)
+                    return "timeout", "stopped by the conductor"
                 if time.time() - start > spec.timeout_s:
                     proc.kill()
                     proc.wait(timeout=10)
@@ -394,12 +405,14 @@ def _prepare_code(cfg: HarnessConfig, sha: str) -> None:
 
 def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
     allowed = guard.allowed_paths(spec.strategy)
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{secrets.token_hex(2)}-{spec.strategy}-{spec.tier}"
+    run_id = now_kst().strftime("%Y%m%d-%H%M%S") + f"-{secrets.token_hex(2)}-{spec.strategy}-{spec.tier}"
     run_dir = cfg.runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    started, t0 = datetime.now().isoformat(timespec="seconds"), time.time()
+    started, t0 = now_kst().isoformat(timespec="seconds"), time.time()
     attempts, status, note, sha, key, undone = 0, "infra_fail", "", "unknown", "", []
     rows: list[dict] = []
+    active = cfg.runs_dir / ACTIVE
+    active.write_text(json.dumps({"pid": os.getpid(), "run_id": run_id, "strategy": spec.strategy}))
     try:
         undone = guard.revert_outside(cfg.repo, allowed)
         sha = guard.snapshot(cfg.repo, allowed, f"run {run_id}")
@@ -407,6 +420,7 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
         cached = _cached(cfg, spec.tier, key)
         if cached:
             shutil.rmtree(run_dir, ignore_errors=True)
+            active.unlink(missing_ok=True)
             return RunRecord(**{**cached, "note": f"cached: {cached['run_id']} already ran this key"})
         if spec.path == "inproc":
             _prepare_code(cfg, sha)
@@ -423,7 +437,7 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
                     status, note = "infra_fail", repr(error)
                 out_h = _out(cfg, run_id, attempts)[1]
                 done = parse_rows(out_h / "arena", order)
-                if status == "infra_fail" and not done and attempts < 2:
+                if status == "infra_fail" and not done and attempts < 2 and not STOP.is_set():
                     continue
                 break
         finally:
@@ -462,8 +476,13 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
         previous = [r["successes"] for r in _records(_ledger(cfg, spec.tier))
                     if r.get("strategy") == spec.strategy and is_valid_dev(r) and r.get("task") == spec.task]
         if not previous or rec.successes > max(previous):
-            rec.note = (rec.note + "; " if rec.note else "") + "tagged " + guard.tag_best(cfg.repo, spec.strategy, sha)
+            try:
+                tagged = "tagged " + guard.tag_best(cfg.repo, spec.strategy, sha)
+            except Exception as error:  # the ledger line matters more than the tag
+                tagged = f"best tag failed: {error!r}"
+            rec.note = (rec.note + "; " if rec.note else "") + tagged
     guard.append_ledger(cfg.repo, _ledger(cfg, spec.tier), json.dumps(asdict(rec), ensure_ascii=False))
+    active.unlink(missing_ok=True)
     return rec
 
 
@@ -496,6 +515,29 @@ def config_from_env(repo: Path) -> HarnessConfig:
                          server_port=int(get("server_port", 5899)))
 
 
+def too_late(repo: Path, spec: RunSpec, now: datetime | None = None) -> str | None:
+    """Why a run must not start: its estimated end (rows x sec_per_episode x 1.2 + 2 min, x1.5 for S3) is past the
+    strategy deadline or the freeze in ``runs/conductor_state.json``. None when it fits or no conductor runs."""
+    from harness.conductor import run_minutes, sec_ep_for
+    state_path, report_path = repo / "runs" / "conductor_state.json", repo / "runs" / "onsite" / "report.json"
+    if not state_path.is_file():
+        return None
+    try:
+        state = json.loads(state_path.read_text())
+        sec_ep = float(json.loads(report_path.read_text()).get("sec_per_episode", 120)) if report_path.is_file() \
+            else 120.0
+        limits = [datetime.fromisoformat(state[k]) for k in ("deadline_at", "freeze_at") if state.get(k)]
+    except (ValueError, TypeError, OSError):
+        return None
+    if state.get("strategy") not in (None, spec.strategy) or not limits:
+        return None
+    from datetime import timedelta
+    end = (now or now_kst()) + timedelta(minutes=run_minutes(planned_rows(spec.tier, spec.path),
+                                                             sec_ep_for(spec.strategy, sec_ep)))
+    limit = min(limits)
+    return f"estimated end {end:%H:%M} is after {limit:%H:%M}" if end > limit else None
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--strategy", required=True)
@@ -510,6 +552,12 @@ def main(argv: list[str] | None = None) -> int:
         spec = load_spec(args.repo, args.strategy, args.tier, task=args.task)
     except (ValueError, OSError, KeyError) as error:
         p.error(str(error))
+    if args.tier not in HIDDEN_TIERS:
+        late = too_late(args.repo, spec)
+        if late:
+            print(f"[harness.run] not started: {late}. Write HANDOFF.md instead (AGENTS.md 8).", flush=True)
+            return 3
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     rec = run_cell(spec, config_from_env(args.repo))
     hidden = rec.tier in HIDDEN_TIERS
     print(json.dumps({k: getattr(rec, k) for k in ("run_id", "status", "planned", "completed", "successes", "note")}

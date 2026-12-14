@@ -1,6 +1,7 @@
 import json
 import shutil
 import sqlite3
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -110,7 +111,8 @@ def test_repeated_failure_steers_once_per_pair():
 def test_idle_progress_then_handoff():
     a = C.decide(ctx(idle_min=11))
     assert a.steer == "progress_check"
-    assert C.decide(ctx(idle_min=16, sent={a.key})).reason == "IDLE"
+    assert C.decide(ctx(idle_min=4, sent={a.key})).kind == "WAIT"        # idle restarts at the steer
+    assert C.decide(ctx(idle_min=6, sent={a.key})).reason == "STALLED"
     assert C.decide(ctx(idle_min=30, evaluating=True)).kind == "WAIT"
 
 
@@ -159,38 +161,64 @@ def test_goal_store_reads_latest_since(tmp_path):
 def test_tmux_driver_commands(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setenv("CONDUCTOR_TUI_WAIT_S", "0")
+    T = ["tmux", "-L", "dexbench"]
+    found = [None]
 
     class Store:
         def latest_since(self, ms):
-            return ("thread-1", "active")
+            return found[0]
 
-    d = C.TmuxGoalDriver(tmp_path, "gpt-6-astra", store=Store(), run=lambda argv, **kw: calls.append(argv))
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 1 if "fail" in " ".join(argv) else 0)
+
+    d = C.TmuxGoalDriver(tmp_path, "gpt-6-astra", store=Store(), run=run, log=lambda m: None)
     d.start("s1-skills", "목표 한 줄")
     assert any("new-session" in c and any("gpt-6-astra" in x for x in c) for c in calls)
-    assert ["tmux", "send-keys", "-t", "dexbench-s1-skills", "-l", "/goal 목표 한 줄"] in calls
+    assert [*T, "send-keys", "-t", "dexbench-s1-skills", "-l", "/goal 목표 한 줄"] in calls
     d.steer("before thread")  # thread unknown yet -> typed
-    assert ["tmux", "send-keys", "-t", "dexbench-s1-skills", "-l", "before thread"] in calls
+    assert [*T, "send-keys", "-t", "dexbench-s1-skills", "-l", "before thread"] in calls
+    monkeypatch.setenv("CONDUCTOR_GOAL_WAIT_S", "0")
+    assert d.status() is None                                     # no goal row: /goal typed once more
+    assert sum(c == [*T, "send-keys", "-t", "dexbench-s1-skills", "-l", "/goal 목표 한 줄"] for c in calls) == 2
+    found[0] = ("thread-1", "active")
     assert d.status() == "active"
     d.steer("[STEER: X] hi")
     assert ["codex", "queue", "--thread", "thread-1", "--message", "[STEER: X] hi"] in calls
+    d.steer("[STEER: fail] x")                                    # queue failed -> typed
+    assert [*T, "send-keys", "-t", "dexbench-s1-skills", "-l", "[STEER: fail] x"] in calls
 
 
 def test_exec_driver_status_and_resume(tmp_path):
     started = []
 
     class P:
+        running = False
+
         def __init__(self, argv, **kw):
             started.append(argv)
+            self.terminated = False
 
         def poll(self):
-            return 0
+            return None if P.running and not self.terminated else 0
+
+        def terminate(self):
+            self.terminated = True
 
     d = C.ExecResumeDriver(tmp_path, "m", popen=P)
     d.start("s1-skills", "goal text")
     assert started[0][:2] == ["codex", "exec"] and started[0][-1] == "goal text"
+    (tmp_path / "runs/codex_s1-skills_0.log").write_text("session id: 0199a7a0-1111-2222-3333-444455556666\n")
     d.steer("[STEER: A]")
-    assert d.status() == "active" and started[1][2:4] == ["resume", "--last"] and "[STEER: A]" in started[1][-1]
+    assert d.status() == "active"
+    assert started[1][2] == "resume" and "--dangerously-bypass-approvals-and-sandbox" in started[1]
+    assert "0199a7a0-1111-2222-3333-444455556666" in started[1] and "[STEER: A]" in started[1][-1]
     assert d.status() == "blocked"
+    P.running = True
+    d.start("s1-skills", "again")
+    d.steer("[STEER: HANDOFF_REQUIRED] stop")                     # urgent: the running exec is stopped
+    assert d.proc.terminated and d.status() == "active" and "HANDOFF_REQUIRED" in started[-1][-1]
+    P.running = False
     (tmp_path / "strategies/s1-skills").mkdir(parents=True)
     (tmp_path / "strategies/s1-skills/HANDOFF.md").write_text("outcome: STALLED\n")
     assert d.status() == "complete"
@@ -274,3 +302,141 @@ def test_loop_skips_when_entry_fails(crepo):
     d = FakeDriver([])
     cond, _ = make(crepo, d)
     assert cond.run_strategy("s2-verifier") == "SKIPPED" and d.goal is None
+
+
+# ---------- review fixes (T4–T7 review) ----------
+
+def _gitenv(monkeypatch):
+    for k in ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"):
+        monkeypatch.setenv(k, "t")
+    for k in ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.setenv(k, "t@t")
+
+
+def test_old_files_do_not_make_a_fresh_strategy_idle(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    d = FakeDriver(["active"] * 9 + ["complete"])
+    cond, _ = make(crepo, d)
+    assert cond.run_strategy("s1-skills") == "NEXT"
+    assert d.steers == []                      # nothing in 9 minutes: no progress check, no handoff
+
+
+def test_idle_after_start_checks_then_hands_off_as_stalled(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    d = FakeDriver(["active"] * 40)
+    cond, _ = make(crepo, d)
+    assert cond.run_strategy("s1-skills") == "NEXT"
+    kinds = [s.split("]")[0] for s in d.steers]
+    assert kinds == ["[STEER: PROGRESS_CHECK", "[STEER: HANDOFF_REQUIRED"]
+    assert "최근 10분" in d.steers[0]
+    assert C.read_handoff(crepo, "s1-skills")["outcome"] == "STALLED"
+
+
+def test_next_strategy_starts_from_the_baseline_best_not_the_last_tip(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    git(crepo, "checkout", "-q", "-b", "strategy/s1-skills")
+    (crepo / "policy/p.py").write_text("GOOD\n")
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "good"); git(crepo, "tag", "best/s1-skills")
+    (crepo / "policy/p.py").write_text("WORSE\n")
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "worse")
+    git(crepo, "branch", "strategy/s2-verifier", "main")
+    git(crepo, "checkout", "-q", "strategy/s2-verifier")
+    (crepo / "strategies/s2-verifier").mkdir(parents=True)
+    (crepo / "strategies/s2-verifier/strategy.toml").write_text('path = "server"\npolicy = "policy.p:P"\n')
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "s2 files")
+    git(crepo, "checkout", "-q", "strategy/s1-skills")
+    (crepo / "policy/p.py").write_text("UNCOMMITTED\n")
+    (crepo / "policy/stray.py").write_text("x\n")
+    note = C.prepare_branch(crepo, "s2-verifier", "best/s1-skills", "A")
+    assert (crepo / "policy/p.py").read_text() == "GOOD\n" and not (crepo / "policy/stray.py").exists()
+    assert 'path = "inproc"' in (crepo / "strategies/s2-verifier/strategy.toml").read_text() and "inproc" in note
+    assert git(crepo, "rev-parse", "--abbrev-ref", "HEAD") == "strategy/s2-verifier"
+    assert git(crepo, "rev-parse", "start/s2-verifier") == git(crepo, "rev-parse", "HEAD")
+    assert git(crepo, "status", "--porcelain") == ""
+
+
+def test_entry_l2_env_s1_gates_s3_share_and_infra_rows():
+    freeze = DAY.replace(hour=14, minute=0)
+    grasped = rec("s1-skills", "smoke", 0, rows=[{"success": False, "stage": "LIFT_VERIFY", "failure_type": "lift_fail"}] * 2)
+    broken = {"s1-skills": {"blocker": "l2_env"}}
+    assert not C.entry_check("s3-astra-recovery", [grasped], broken, DAY, freeze, 60, True)[0]
+    assert not C.entry_check("s1-skills", [], {}, DAY, freeze, 60, True, "UNKNOWN")[0]
+    assert C.entry_check("s1-skills", [], {}, DAY, freeze, 60, True, "B")[0]
+    # 12:50 with sec_ep 120: S3's share (15 + 2*6.8 + 27*... min) is reserved, so S2 cannot start; S3 can
+    late = DAY.replace(hour=12, minute=50)
+    assert not C.entry_check("s2-verifier", [grasped], {}, late, freeze, 120, True)[0]
+    assert C.entry_check("s2-verifier", [grasped], {}, late, freeze, 120, False)[0]
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail",
+               rows=[{"run": "train_0", "index": 10, "success": None}, {"run": "train_1", "index": 10, "success": None}])
+    assert C.infra_rows([lost, dict(lost, run_id="again")]) == 2
+    assert C.entry_check("s5-h1-planb", [lost], {}, DAY, freeze, 60, True)[0]
+
+
+def test_every_steer_renders_strictly_with_the_values_the_conductor_computes():
+    mine = [rec("s2-verifier", "smoke", 0, run_id="r1"), rec("s2-verifier", "dev", 5, run_id="r2")]
+    values = {"B": 4, "target": 6, "baseline_ref": "best/s1-skills", "policy_path": "A", "astra_model": "m",
+              "deadline_kst": "12:00", "freeze_at_kst": "14:00", "blocker_evidence": "x"}
+    vals = C.steer_values(values, "s2-verifier", mine, C.Action("STEER", "dev result"), DAY,
+                          DAY - timedelta(minutes=20), DAY + timedelta(minutes=15), 11.4, (30.0, 2.5), "s3-astra-recovery")
+    for path in (REPO / "prompts/steers").glob("*.md"):
+        text = C.render(path.read_text(), vals)          # strict: a missing value raises
+        assert "{{" not in text
+    assert vals["delta"] == "+1" and vals["remaining_min"] == 15 and vals["pct"] == 65
+    assert vals["first_failed_stage"] == "GRASP" and vals["failure_summary"] == "grasp_miss 5"
+
+
+def test_handoff_reads_only_the_yaml_block_and_keeps_agent_text(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    class Writes(FakeDriver):
+        def status(self):  # the agent writes a HANDOFF.md without the YAML block, then completes
+            (crepo / "strategies/s1-skills").mkdir(parents=True, exist_ok=True)
+            (crepo / "strategies/s1-skills/HANDOFF.md").write_text("에이전트 메모\noutcome: whatever\n")
+            return "complete"
+    cond, _ = make(crepo, Writes([]))
+    cond.run_strategy("s1-skills")
+    text = (crepo / "strategies/s1-skills/HANDOFF.md").read_text()
+    h = C.read_handoff(crepo, "s1-skills")
+    assert h["outcome"] == "STALLED" and h["best_ref"] == "UNKNOWN" and "에이전트 메모" in text
+
+
+def test_running_eval_is_stopped_before_moving_on(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    stopped = []
+    d = FakeDriver(["active", "complete"])
+    t = [DAY]
+    cond = C.Conductor(crepo, C.Plan(order=["s1-skills"], model="m", sec_per_episode=60, poll_s=0, astra_ok=True),
+                       lambda: d, now=lambda: t[0], sleep=lambda _: t.__setitem__(0, t[0] + timedelta(minutes=1)),
+                       evaluating=lambda s: True, stop=lambda: stopped.append(1))
+    assert cond.run_strategy("s1-skills") == "NEXT" and stopped == [1]
+
+
+def test_freeze_moves_earlier_when_s3_holds_the_best(crepo):
+    cond, _ = make(crepo, FakeDriver([]), plan=C.Plan(order=["s3-astra-recovery"], model="m", sec_per_episode=180,
+                                                       poll_s=0, astra_ok=True))
+    s1 = rec("s1-skills", "dev", 3)
+    s3 = rec("s3-astra-recovery", "dev", 6)
+    assert cond._freeze_now([s1]).strftime("%H:%M") == "13:43"        # 15:05 - 20*180*1.2 s - 10 min
+    assert cond._freeze_now([s1, s3]).strftime("%H:%M") == "13:07"    # x1.5: 15:05 - 20*270*1.2 s - 10 min
+
+
+def test_paused_twice_sends_one_resume(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    d = FakeDriver(["paused", "paused", "paused", "complete"])
+    cond, _ = make(crepo, d)
+    cond.run_strategy("s1-skills")
+    assert sum(s.startswith("[STEER: RESUME]") for s in d.steers) == 1
+
+
+def test_restart_skips_finished_strategies_and_resumes_the_current_one(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    (crepo / "runs").mkdir(exist_ok=True)
+    (crepo / "runs/conductor_done.json").write_text('{"s1-skills": "NEXT"}')
+    d = FakeDriver(["complete"])
+    cond, _ = make(crepo, d, plan=C.Plan(order=["s1-skills", "s2-verifier"], model="m", sec_per_episode=60,
+                                         poll_s=0, astra_ok=True))
+    (crepo / "runs/conductor_state.json").write_text(json.dumps(
+        {"strategy": "s2-verifier", "started_at": DAY.isoformat(), "deadline_at": (DAY + timedelta(minutes=35)).isoformat(),
+         "ledger_lines_before": 0}))
+    assert cond.run_all() == "DONE"
+    assert json.loads((crepo / "runs/conductor_done.json").read_text())["s2-verifier"] == "NEXT"
+    assert "s2-verifier" in d.goal                     # resumed without entry check or a new branch

@@ -1,0 +1,34 @@
+# T4–T7 코드 검수 (2026-12-14)
+
+대상: `harness/queue.py`, `budget.py`, `astra.py`, `frames.py`, `conductor.py`, `guard.tag_best`, `run.py`의 best 태그. 검수자 두 명에게 따로 맡겼다.
+- 새 Claude 검수 에이전트(읽기 전용): 재현 스크립트로 1·2·7번을 확인. 15건.
+- Gemini(agy, plan 모드, 코드 본문 인라인): 15건. 원문은 `2026-12-14-t4-t7-code-review-gemini.md`.
+
+반영은 브랜치 `harness/t4-t7-review-fixes`. 고친 항목마다 회귀 시험을 붙였고, `uv run pytest` 결과는 114 passed.
+
+| # | 지적 (출처) | 판단 | 반영 |
+|---|---|---|---|
+| 1 | 전략 시작 직후 유휴로 판정돼 약 1분 만에 인계: 이전 파일 시각을 셈 (C1, G3, 재현됨) | 수용 | 유휴 = 지금 − max(파일 변경, 목표 전송, steer 전송, 평가 진행 중). progress_check 뒤 5분이 지나면 STALLED |
+| 2 | 다음 전략이 이전 전략의 마지막 커밋에서 시작함. best가 조상이라 merge가 아무 일도 안 함 (C2, G2, 재현됨) | 수용 | `prepare_branch`: 트리를 정리한 뒤 `checkout -B strategy/<id> <best/src 또는 시작 커밋>`. `strategies/<id>/`는 기존 브랜치에서 가져오고, `path`를 관문 결과로 써서 커밋 후 `start/<id>` 태그 |
+| 3 | 동결·NEXT·강제 중단 때 진행 중인 평가가 남음. pgrep 패턴이 인자 순서에 따라 빗나가고 codex 자신과도 맞음 (C3, G4) | 수용 | `harness.run`이 `runs/active_eval.json`에 pid·run_id를 남김. SIGTERM이 오면 벤치를 죽이고 장부 줄은 남김(status=timeout). conductor는 전환 전에 SIGTERM, 90초 뒤 SIGKILL, 컨테이너 안 `pkill -f <run_id>`. 마감·동결을 넘을 실행은 `harness.run`이 거절(종료 코드 3) |
+| 4 | `blocker: l2_env`인데도 S5로 돌아가지 않음 (C4, G6) | 수용 | HANDOFF 중 하나라도 l2_env이면 S2–S4는 P6에서 SKIPPED |
+| 5 | S3가 best일 때 freeze가 ×1.5로 당겨지지 않음. sec_ep를 report.json에서 읽지 않음 (C5, G7) | 수용 | 폴링마다 l2 best가 S3이면 freeze를 다시 계산(당겨지기만 함). Plan에 빠진 값은 `runs/onsite/report.json`에서 채움 |
+| 6 | `paused` 처리 없음. TUI가 `/goal`을 못 받으면 알아채지 못함 (C6, G11) | 수용 | paused가 2회 연속이면 `resume` steer 1회(새 템플릿). 3분 동안 목표 행이 없으면 `/goal`을 다시 입력 |
+| 7 | steer 자리표시자가 "?"로 나감. 시험이 빈 값으로만 렌더해서 못 잡음 (C7, 재현됨) | 수용 | `steer_values`가 모든 값을 계산. 시험은 실제 값으로 엄격 렌더 |
+| 8 | 시각대 없음. UTC 호스트에서는 동결·강제 중단이 발동하지 않음 (C8, G1) | 수용 | `harness/clock.py` `now_kst()`를 conductor·queue·run_id·onsite에서 사용 |
+| 9 | tmux 서버 환경 상속, `codex queue` 무한 대기와 실패 무시 (C9) | 수용 | `tmux -L dexbench` 전용 서버. `codex queue`에 timeout 30 s, 실패하면 직접 입력으로 대체 |
+| 10 | Astra 장부가 권고에 그침, 비 JSON 응답에서 예외 (C10, G10) | 부분 수용 | `ValueError`/`TypeError`/`HTTPException`을 정산하고 "http"로 반환. 추정 비용에 하한(에이전트가 0을 못 넣음). 장부가 NaN·음수를 거절. 키가 정책 환경에 있는 한 완전한 강제는 불가능하므로 RUNBOOK에 "OpenAI 프로젝트 지출 한도 $50" 추가 |
+| 11 | 장부 flock을 flush 전에 풀어 경쟁이 생김 (G5) | 수용 | 잠금 해제 전에 flush와 fsync |
+| 12 | S5 진입이 행이 아니라 실행 수를 셈, h1 사전 점검 없음, S1 관문 확인 없음 (C11, G9) | 수용 | 서로 다른 행 수로 셈. `h1_preflight`(`--prepare_only`)가 실패하면 SKIPPED + ALERT. S1은 `policy_path`가 A/B일 때만. h1 smoke 1행은 S5의 첫 smoke가 맡음 |
+| 13 | 진입 15분 vs 문서 10분. S1·S2가 S3 몫을 침범. S3 몫에 70분 바닥 (C12, G12) | 수용 | 진입 = 10분 + smoke를 전략의 마지막 시각과 비교. S3 몫 = 15 + 2·smoke + dev(바닥 없음), G5 통과 때만. 침범 대체 경로 삭제 |
+| 14 | 최소 HANDOFF의 outcome이 "HANDOFF"·"GOAL" 같은 값으로 나옴, 에이전트 글을 덮어씀, 자유 서술의 `key:` 줄까지 파싱, best_ref 태그를 확인하지 않음 (C13, G13) | 수용 | 첫 yaml 블록만 파싱. outcome은 conductor의 판단(enum). 에이전트 글은 블록 아래에 보존. 태그가 없으면 UNKNOWN |
+| 15 | 재시작하면 S1부터 다시 돌고 상한이 초기화됨. tag_best 예외로 장부 줄이 사라짐 (C14) | 수용 | `runs/conductor_done.json`으로 끝난 전략 건너뜀. 진행 중이던 전략은 state(시작·마감·장부 위치)로 이어감. tag_best 실패는 note로 남기고 장부 줄은 씀 |
+| 16 | 리허설 기록이 있으면 "첫 유효 dev는 태그" 규칙이 깨짐 (C14) | 운영으로 처리 | RUNBOOK: 대회 시작 전에 `results/`를 보관 폴더로 옮기고 비움 |
+| 17 | ExecResume: resume에 -m·sandbox 플래그 없음, 실행 중에는 steer를 못 받음, 남은 HANDOFF.md를 완료로 오판, 로그 핸들 누수 (C15, G8) | 수용 | resume에 플래그를 붙이고 로그의 session id로 재개(없으면 `--last`). HANDOFF·FREEZE steer는 실행 중 프로세스를 멈추고 바로 전달. 시작 뒤에 쓴 HANDOFF.md만 인정. 핸들을 닫음 |
+| 18 | FREEZE가 목표 완료 뒤에도 5분을 꽉 채워 기다림 (C15) | 수용 | freeze steer를 보낸 뒤 목표가 complete면 바로 종료 |
+| 19 | queue: 항목 하나의 예외로 큐 전체가 멈춤, S3 ×1.5 미반영, 잘린 줄 때문에 요약 실패 (C15, G14) | 수용 | `planned`를 try 안으로. 항목별 `sec_ep_for`. `_read`가 깨진 줄을 건너뜀 |
+| 20 | `_valid`에 array·NaN 처리 없음, ffmpeg `Duration: N/A`·무한 대기 (G15) | 수용 | array(min/maxItems, items)와 유한값 검사. `-nostdin`, timeout 30 s, N/A면 프레임 없음 |
+| 21 | `send-keys -l --` 필요 (G11) | 기각 | 보내는 글은 `/goal`·`[STEER:`로 시작해 `-`로 시작하는 경우가 없음 |
+| 22 | hard_stop 때 목표 pause, freeze 때 목표 clear (G11) | 대체 | 세션을 종료하고 평가를 중지. Codex에 pause/clear CLI가 있는지는 확인하지 못함 |
+
+검수 중 시험이 한 번 5건 실패했다. 다시 돌렸을 때는 재현되지 않았는데, 같은 시각에 검수 에이전트가 같은 저장소에서 pytest를 돌린 것으로 보인다.
