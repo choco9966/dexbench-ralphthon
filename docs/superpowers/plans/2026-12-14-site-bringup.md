@@ -25,41 +25,41 @@
 2. GPU 서버에 넣을 것: 이 저장소 clone 권한(비공개 → deploy key 또는 `gh auth login`), Codex 로그인 수단(`codex login --device-auth` 또는 API 키), OpenAI 키.
 3. PR 머지 순서는 RUNBOOK 0절 그대로.
 
-## 2. 현장 순서와 스모크 사다리
+## 2. 현장 순서와 스모크 사다리 (v2: 교차 검수 반영, `docs/reviews/2026-12-14-site-bringup-review.md`)
 
-원칙: 아래층이 통과해야 위층을 돌린다. 각 단계는 다시 돌려도 안전하다(idempotent). 결과는 `runs/onsite/report.json`의 `prep`(P)·`gates`(G)에 쌓인다. 무거운 것(P2 자산, P3 이미지)은 맨 먼저 백그라운드로 시작한다.
+원칙: 아래층이 통과해야 위층을 돌린다. 각 단계는 다시 돌려도 안전하다. 무거운 것(기반 이미지 pull, 자산)은 맨 먼저 백그라운드로 시작하고, 기다리는 동안 컨테이너와 무관한 점검(G5, A0)을 한다. P 단계는 `scripts/site/preflight.sh`가 로그를 `runs/onsite/preflight/<단계>.log`에 남긴다. G 단계는 지금처럼 `runs/onsite/report.json`에 남긴다.
 
-| 단계 | 내용 | 통과 기준 | 예상 시간 | 실패하면 |
+| 시각(목표) | 단계 | 내용 | 통과 기준 | 실패하면 |
 |---|---|---|---|---|
-| P0 호스트 | `nvidia-smi`(RT 코어 계열 이름, 메모리 ≥ 16 GB), 디스크 여유 ≥ 80 GB, `docker info`, `docker run --rm --gpus all <기반 이미지 또는 ubuntu> nvidia-smi`(container toolkit), 도구(git, python3, uv, tmux, ffmpeg, codex), 회선 4곳 HTTPS | 전부 참 | 2분 | GPU·toolkit 문제는 운영진. 도구는 설치(uv·codex는 사용자 공간 설치) |
-| P1 저장소 | 우리 저장소 clone + `uv sync` + `uv run pytest -q` | 통과 | 3분 | — |
-| P2 DexBench·데이터 | DexBench clone @고정 커밋, 서브모듈 2개, `./scripts/download_assets.sh`(2.5 GB), `./scripts/download_datasets.sh --eval-conditions` | `outputs/db_conditions/db_l2_*` 존재, 스크립트 exit 0 | 5–15분 (백그라운드) | 회선 문제면 운영진 사본 요청 |
-| P3 이미지 | `python3 docker/build.py` (또는 제공 이미지 태그 확인) + `verify_reproducibility.py --check image` | 이미지 존재, 검사 exit 0 | 15–40분 (백그라운드, P2와 병렬) | 검사 실패는 기록만 하고 진행(리더보드 제출이 아니면 필수 아님) |
-| P4 컨테이너 | `scripts/site/start_container.sh`: 이름 `dexbench`, `-d`, `--gpus all --network host --ipc host`, 사용자 환경변수, assets 읽기 전용, outputs 쓰기, 명령 `sleep infinity` | `docker exec -u` 로 `outputs/ours`에 쓴 파일이 호스트 사용자 소유 | 1분 | 마운트 경로·사용자 매핑 확인 |
-| P5 시뮬레이터 | (a) `import dexbench_arena; dexbench_arena.register_components()` (b) `/opt/dexbench-smoke-simulation.py --viz none --enable_cameras --device cuda:0 --presets physx` | (a) exit 0 (b) exit 0 + `SIMULATION_GPU_SMOKE=` JSON | (a) 1분 (b) 3–10분(첫 셰이더 컴파일) | (a) 실패 = 이미지/PYTHONPATH (b) 실패 = 드라이버·RTX. 운영진 |
-| P6 l2 셀 | (a) `run_benchmark_cell.py --task l2 --cell train --prepare_only` (b) 내장 HoldPose(`s0-builtin`, 우리 코드 없음)로 l2 train_0 1행 | (a) exit 0 (b) 1행 완료, 영상 프레임 밝기 ≥ 2, 벽시계 기록 | (a) 1분 (b) 3–6분 | (a) = 고정 행·셀 문제 (b) = 장면·자산·카메라. 이 둘이 통과했는데 G2가 실패하면 우리 하네스 문제로 좁혀진다 |
-| G1 | 기존: GPU 이름, 컨테이너 실행 중, `db_conditions` | | 즉시 | |
-| G2 | 기존: 경로 B(호스트 키트 서버) S0 2행, `sec_per_episode` 실측 | | 5–8분 | P6(b)와 비교해 원인 분리 |
-| G3 | 기존: 경로 A(벤치 프로세스 안) S0 2행 | | 5–8분 | 경로 B로 |
-| G4 | 기존: 첫 응답 45 s 지연 | | 6분 | `astra_ok=false` |
-| G5 | 기존: Astra 도구 호출 1회 | | 즉시 | S3 건너뜀 |
-| G6 에이전트 고리 | Codex를 conductor와 같은 방식(같은 바이너리·모델·`--dangerously-bypass-approvals-and-sandbox`, tmux)으로 띄워 `/goal`로 "s0-smoke smoke 1회 실행 후 결과 줄 보고·완료"를 시킴 | 결과 장부에 새 줄 + goal 상태 complete(≤ 10분) | 5–10분 | Codex 샌드박스·docker 소켓 권한·로그인 문제. `driver = "exec"` 시도 |
+| 08:30 | P0 호스트 | GPU 이름·드라이버·VRAM(≥ 16 GB), RAM, CPU 아키텍처(x86_64), Docker Root Dir 여유 ≥ 60 GB, `docker info`, `docker run --rm --gpus all ubuntu nvidia-smi`, `docker manifest inspect <기반 이미지>`, 도구(git, python3, uv, tmux, ffmpeg, codex), HTTPS 4곳 | 전부 참 | GPU·toolkit·pull 권한은 운영진. 도구는 사용자 공간에 설치 |
+| 08:35 | P2·P3 시작 | DexBench clone @고정 커밋 + 서브모듈 2개 → 백그라운드로 `docker/build.py`(기반 이미지 pull 포함), 자산 2.5 GB, `--eval-conditions` | 각 로그의 종료 코드 0 | 09:20에 기반 이미지 pull이 끝나지 않았으면 운영진에게 이미지 요청 |
+| 08:40 | P1 | 우리 저장소 clone, `uv sync`, `uv run pytest -q` | 통과 | — |
+| 08:45 | G5 | Astra 도구 호출 1회 | ok | `astra_ok = false`(S3 건너뜀, G4 생략) |
+| 08:50 | A0 에이전트 준비 | `codex --version`, 로그인 상태, conductor가 쓸 모델로 1문장 `codex exec`, `~/.codex/goals_1.sqlite` 존재 | 전부 참 | 로그인·모델은 사람. 이게 안 되면 conductor 자체가 안 됨 |
+| ~09:30 | P3 끝 | `verify_reproducibility.py --check image` | 이미지 존재(검사 실패는 기록만) | — |
+| 09:30 | P4 컨테이너 | `scripts/site/start_container.sh`: `-d --init --gpus all --network host --ipc host`, 공식과 같은 home 마운트, assets·`db_conditions` 읽기 전용, outputs 쓰기, 명령 `"exec sleep infinity"`(단일 문자열). 3초 뒤 Running·logs·`exec -u … id`. 실제 사용자로 HOME·`/tmp/Assets`·`outputs/ours`에 쓰기, 호스트↔컨테이너 같은 파일 왕복 | 전부 참, 파일 소유자 = 호스트 사용자 | 같은 이름의 다른 컨테이너가 있으면 멈추고 알림 |
+| 09:40 | P5 시뮬레이터 | (a) `import dexbench_arena; dexbench_arena.register_components()` (b) **`/opt/dexbench-smoke-simulation.py … --presets newton`**(l2가 쓰는 백엔드). physx는 시간이 남을 때만 | (a) 0 (b) 0 + `SIMULATION_GPU_SMOKE=` | (a) 이미지·PYTHONPATH (b) 드라이버·RTX → 운영진 |
+| 10:00 | P6 l2 셀 | (a) `run_benchmark_cell --task l2 --cell train --prepare_only` (b) `harness.run --strategy s0-builtin --tier smoke --fresh`: 내장 HoldPose(우리 정책 코드 없음)로 train_0 1행 | (a) 0 (b) 1행 완료, 프레임 있음 | (a) 고정 행 (b) 장면·자산·카메라. 둘 다 통과했는데 G2가 실패하면 우리 정책 경로 문제 |
+| 10:10 | G1 | 기존 | | |
+| 10:15 | G2 / G3 | 경로 B / 경로 A S0 2행(fresh). `sec_per_episode`는 G2, 없으면 G3 | 기존 + 프레임 간 분산 > 0 | 10:30이 넘으면 통과한 경로 하나로 출발 |
+| 10:25 | G4 | G5가 통과했을 때만 | | 실패하면 `astra_ok = false` |
+| 10:30 | G6 에이전트 고리 | `tmux -L dexbench kill-server` 후 conductor와 같은 방식으로 Codex를 띄워 `/goal`: "`harness.run --strategy s0-smoke --tier smoke --fresh` 1회, 결과 줄 보고, `strategies/s0-smoke/HANDOFF.md` 작성, 완료" | 장부 줄 +1, goal complete(또는 exec 드라이버에서 새 HANDOFF), 10분 이내 | 5분 안에 tmux가 안 되면 `driver = "exec"`로 한 번 더. 실패하면 `capture-pane`을 보고 사람이 판단 |
+| 10:45 | conductor | RUNBOOK 5절 | | |
 
-G6을 넣는 이유: 지금까지 가짜 드라이버로만 시험했다. 실제 Codex가 GPU 호스트에서 `uv run python -m harness.run`을 끝까지 기다리는지, docker 소켓에 닿는지는 conductor를 띄운 뒤에야 드러난다. 그 시점은 이미 랍스터 룰 안이다.
+미리 정한 판단: (1) 08:30 운영진에게 사전 빌드 이미지 여부 확인, 09:20에 pull이 안 끝났으면 요청. (2) 정책 경로: G3 통과 → A, 아니면 G2 통과 → B. 10:30이 넘으면 남은 관문은 생략한다. (3) G6 tmux가 5분 안에 안 되면 exec 드라이버.
 
-시간 배치(목표): 08:30 P0 → P1 → P2·P3 백그라운드 시작 → (기다리는 동안 RUNBOOK 2절 운영진 질문, harness.toml·conductor.toml 작성) → P4 → P5 → P6 → 10:30 G1–G5 → G6 → 10:45 conductor. P3가 10:15까지 안 끝나면 운영진 이미지 요청과 함께 conductor 시작을 미루고 S1 상한이 줄어드는 것(자동)을 받아들인다.
+## 3. 구현 과제 (이슈 1개, 브랜치 `harness/site-bringup`, #28 위에 쌓음, 순서대로)
 
-## 3. 구현 과제 (이슈 1개, 브랜치 `harness/site-bringup`, #28 위에 쌓음)
-
-- **T1 exec 사용자·실제 경로**: `HarnessConfig.exec_user`(기본 `"<uid>:<gid>"` 자동)·`exec_home`(기본 `/home/<user>`). `build_argv`·`_kill_in_container`·G1의 `docker exec`에 `-u`·`-e HOME=` 추가. `harness.example.toml`을 `/workspaces/dexbench_arena` 기준으로 고침. 시험: argv에 `-u`가 있고, 설정이 빈 문자열이면 빠진다.
-- **T2 `scripts/site/start_container.sh`**: harness.toml이 아니라 인자(이미지 태그, DexBench 경로)를 받음. 이미 같은 이름이 돌고 있으면 그대로 둠. 시험: shellcheck 수준 + `--dry-run` 출력 비교.
-- **T3 `scripts/site/docker_local.py`**: docker가 없는 환경용. `exec [-u U] [-e K[=V]] [-w D] NAME CMD…`를 로컬 실행으로(`-u`는 무시), `inspect -f {{.State.Running}} NAME` → `true`. `docker_bin = "python3 scripts/site/docker_local.py"`. 시험: env·cwd 전달, 종료 코드 전달.
-- **T4 `harness/site.py` + `scripts/onsite_check.sh`**: P0–P6을 함수로(`sh` 주입, 기존 onsite 시험 방식), 결과를 `report.json`의 `prep`에. `onsite_check.sh`는 P0…P6, G1…G6 순서로 돌리되 이름을 주면 그것만, `--from P4`면 거기서부터. 실패하면 멈추고 고칠 곳 한 줄을 출력. 시험: 가짜 `sh`로 통과·실패·`--from`.
-- **T5 `s0-builtin`과 경로 `builtin`**: `strategies/s0-builtin/strategy.toml`(`path = "builtin"`, l2 smoke 1행). `model_entry`가 `{"type": "dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"}`를 냄. 시험: argv의 `--model-entry` JSON.
-- **T6 G6 에이전트 고리**: `harness/onsite.py`에 `g6(repo, plan)`: `TmuxGoalDriver`(또는 exec 드라이버)로 `prompts/goals/g6-smoke.md`를 보내고 장부 줄 수 증가 + status complete를 10분 안에 기다림. 시험: 가짜 드라이버.
-- **T7 RUNBOOK**: 2–4절을 위 사다리와 시간 배치로 바꾸고, 시나리오 R/L/M별 첫 명령을 적음.
+- **T1 exec 환경**: `HarnessConfig.exec_user`(기본 호스트 `uid:gid`, 빈 문자열이면 끔)·`exec_home`(기본 `/home/<user>`)·`server_bind_host`(기본 = `server_host`). `build_argv`와 G1의 exec에 `-u`·`-e HOME=`를 넣고, `_kill_in_container`는 root 그대로. `harness.example.toml`은 `/workspaces/dexbench_arena` 기준. `run_cell(fresh=)` + `harness.run --fresh`. `infra_rows`는 S1–S4 기록만 셈. onsite: 관문은 fresh, G4는 G5 통과 시에만, `sec_per_episode`는 G2 없으면 G3, 프레임 간 분산 검사. 시험: argv, fresh, infra_rows, G4 생략, G3 대체.
+- **T2 `scripts/site/start_container.sh <image> <dexbench_dir>`**: 위 P4. `--dry-run`은 docker 명령만 출력. 같은 이름의 컨테이너가 이미 돌면 이미지·마운트를 비교해, 같으면 그대로 두고 다르면 exit 1. 시험: `--dry-run` 출력, 가짜 docker로 재사용·불일치.
+- **T5 `s0-builtin`과 경로 `builtin`**: `strategies/s0-builtin/strategy.toml`(`path = "builtin"`, smoke 1행). `model_entry`의 policy = `{"type": "dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"}`. 시험: argv의 `--model-entry`.
+- **T6 G6**: `harness/onsite.py`의 `g6(repo, plan_model, driver)`와 `prompts/goals/g6-smoke.md`. 장부 줄 증가 + complete를 기다림(제한 10분). 실패하면 `capture-pane` 꼬리를 결과에 넣음. 시험: 가짜 드라이버(성공·시간 초과).
+- **T4' `scripts/site/preflight.sh [--from P2] [P0|P2|P3|P4|P5|P6]`**: P 단계를 셸 함수로. 로그·종료 코드를 남기고, 실패하면 고칠 곳 한 줄을 출력. P2·P3는 `nohup` 백그라운드와 `status` 하위 명령. 시험: `bash -n`, 가짜 docker로 P4 `--dry-run`.
+- **T7 RUNBOOK**: 2–4절을 위 시간표로 바꾸고, 시나리오 R/L/M별 첫 명령, 미리 정한 판단, "정책 수정은 경로 A에서도 실행마다 `outputs/code/<sha>`로 복사된다"를 적음.
+- (삭제) T3 docker shim: 두 검수가 모두 보류를 권함. M 환경이면 RUNBOOK의 수동 절차를 따른다.
+- 11:17 이후: 실제 Codex + 가짜 docker로 G6과 conductor 1전략 리허설(Mac, exec 드라이버).
 
 ## 4. 하지 않는 것
 
 - 리더보드 제출용 `/participant` 실행 방식은 쓰지 않는다(대회 제출 형식이 확인되면 그때).
-- 다중 시뮬레이터 병렬, newton 백엔드 스모크는 넣지 않는다(시간 대비 이득 없음).
+- 다중 시뮬레이터 병렬은 넣지 않는다.
