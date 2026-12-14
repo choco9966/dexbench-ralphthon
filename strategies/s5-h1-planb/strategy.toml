@@ -6,9 +6,9 @@ max_smoke = 2
 max_dev = 1
 time_box_min = 40
 
-# h1's Run names are not l2's train_0/train_1. On site, read them from the S5 preflight
-# (run_benchmark_cell.py --task h1 --prepare_only) and uncomment, keeping l2's row ranges:
-# [slices]
-# smoke = { <run_a> = [10, 11], <run_b> = [10, 11] }
-# dev = { <run_a> = [10, 15], <run_b> = [10, 15] }
-# holdout = { <run_a> = [0, 10], <run_b> = [0, 10] }
+# h1 train Runs from DexBench @769724a benchmark_manifest.json (tasks.h1.cells.train.rows: 40 rows each, v1 = half).
+# Same row ranges as l2 where they fit; dev sums to 10 rows (a valid dev needs planned = 10), holdout to 20.
+[slices]
+smoke = { harmynta_deep_plate_22 = [10, 11], ikea_365_bowl_16 = [10, 11] }
+dev = { harmynta_deep_plate_22 = [10, 14], ikea_365_bowl_16 = [10, 13], ikea_365_bowl_22 = [10, 13] }
+holdout = { harmynta_deep_plate_22 = [0, 7], ikea_365_bowl_16 = [0, 7], ikea_365_bowl_22 = [0, 6] }
