@@ -710,3 +710,11 @@ def test_grasp_ok_seen_trusts_the_benchmark_over_the_trace():
     assert not grasp_ok_seen([claims], ["s1-skills"])
     assert grasp_ok_seen([lifted], ["s1-skills"])
     assert grasp_ok_seen([old], ["s1-skills"])
+
+
+def test_bench_summary_counts_benchmark_records_only():
+    rec = {"rows": [{"success": False, "bench_stage": "LIFTED", "terminated_by": "object_dropped"},
+                    {"success": False, "bench_stage": "LIFTED", "terminated_by": "object_dropped"},
+                    {"success": False, "stage": "GRASP"}, {"success": True, "bench_stage": "PLACED"}]}
+    assert C.bench_summary(rec) == "LIFTED/object_dropped 2"
+    assert C.bench_summary({"rows": [{"success": False, "stage": "GRASP"}]}) == "none"

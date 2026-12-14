@@ -256,7 +256,7 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
         return False, "a handoff says the l2 environment is broken"
     if strategy == "s2-verifier":
         if not grasp_ok_seen(records, ["s1-skills"]):
-            return False, "S1 never got past GRASP"
+            return False, "S1 never lifted the box (benchmark LIFTED; old rows: trace past GRASP)"
         s1_dev = [r for r in records if r.get("strategy") == "s1-skills" and valid_dev(r)]
         if s1_dev:
             counts = failure_counts(s1_dev[-1])
@@ -267,7 +267,7 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
         if not astra_ok:
             return False, "Astra gate G5 not passed"
         if not grasp_ok_seen(records, ["s1-skills", "s2-verifier"]):
-            return False, "no S1/S2 run got past GRASP"
+            return False, "no S1/S2 run lifted the box (benchmark LIFTED; old rows: trace past GRASP)"
     if strategy in ("s2-verifier", "s3-astra-recovery", "s4-perception"):
         B, _ = best_of(records, INHERITS[strategy])
         if B == 10:
@@ -583,6 +583,16 @@ def failure_summary(rec: dict) -> str:
     return ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) or "none"
 
 
+def bench_summary(rec: dict) -> str:
+    """The benchmark's own record of the failed rows: furthest stage / why it ended, by count."""
+    counts: dict[str, int] = {}
+    for row in rec.get("rows", []):
+        if row.get("success") is False and ("bench_stage" in row or "terminated_by" in row):
+            key = f"{row.get('bench_stage') or '?'}/{row.get('terminated_by') or '?'}"
+            counts[key] = counts.get(key, 0) + 1
+    return ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) or "none"
+
+
 def first_failed_stage(rec: dict) -> str:
     stages = [row.get("stage") or "UNKNOWN" for row in rec.get("rows", []) if row.get("success") is False]
     return max(set(stages), key=stages.count) if stages else "none"
@@ -604,6 +614,7 @@ def steer_values(values: dict, strategy: str, mine: list[dict], action: "Action"
             "delta": f"{last.get('successes', 0) - best:+d}", "reason": action.reason,
             "failure_type": most_common_failure(last) or "none", "stage": first_failed_stage(last),
             "first_failed_stage": first_failed_stage(last), "failure_summary": failure_summary(last),
+            "bench_summary": bench_summary(last),
             "evidence": "; ".join(f"{r.get('run_id')}: {failure_summary(r)}" for r in (prev, last) if r) or "none",
             "attempted": "EXPERIMENTS.md 참고", "elapsed_min": int((now - start).total_seconds() // 60),
             "remaining_min": max(0, int((box_end - now).total_seconds() // 60)),

@@ -108,12 +108,13 @@ def call_astra(system: str, user: str, images: dict[str, np.ndarray], tools: lis
     res_id = ledger.reserve(run_id, estimate)
     if res_id is None:
         return AstraResult(False, None, None, "budget")
+    effort = os.environ.get("ASTRA_REASONING_EFFORT", "low")  # "" or "none": a model without reasoning
     content = [{"type": "input_text", "text": user}]
     content += [{"type": "input_image", "image_url": _png_data_url(img)} for img in images.values()]
     payload = {"model": model, "input": [{"role": "system", "content": system}, {"role": "user", "content": content}],
                "tools": tools, "tool_choice": "required", "max_output_tokens": max_output_tokens,
                # reasoning tokens count against max_output_tokens: too small a cap ends the answer before the call
-               "reasoning": {"effort": os.environ.get("ASTRA_REASONING_EFFORT", "low")}}
+               **({"reasoning": {"effort": effort}} if effort not in ("", "none") else {})}
     t0 = time.time()
     try:
         response = (transport or http_transport)(payload, timeout_s)

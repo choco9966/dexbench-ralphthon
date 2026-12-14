@@ -41,7 +41,7 @@
 2. DexBench 이미지가 미리 빌드돼 있는지(있으면 태그를 `IMAGE`로), 쓸 DexBench 커밋(없으면 `769724a`).
 3. 랍스터 룰: 시간대, 노트북 조작 금지 범위, 원격 SSH 허용 여부. Codex를 GPU 서버에서 돌려도 되는지.
 4. 사전 작성 코드 허용 범위. 과제 독립 하네스와 S0만 있다는 점을 설명한다.
-5. Astra 모델 ID·키·한도. Codex 크레딧과 같은 지갑인지. 토큰 단가를 `ASTRA_USD_PER_MTOK_IN/OUT`에 넣는다(기본값은 DexBench가 쓰는 10/50 $/MTok). 추론 강도는 `ASTRA_REASONING_EFFORT`(기본 low, 공식 시험은 medium).
+5. Astra 모델 ID·키·한도. Codex 크레딧과 같은 지갑인지. 토큰 단가를 `ASTRA_USD_PER_MTOK_IN/OUT`에 넣는다(기본값은 DexBench가 쓰는 10/50 $/MTok). 추론 강도는 `ASTRA_REASONING_EFFORT`(기본 low, 공식 시험은 medium, 추론 없는 모델이면 `none`). 추론 토큰도 출력 상한(기본 4000)에 들어가므로 medium으로 올리면 `call_astra`의 `max_output_tokens`도 늘린다.
 6. 심사 기준과 제출 형식(셀, 행 수, 공식 채점기 필요 여부).
 7. 개발 중에 시뮬레이터 내부 상태를 열람해도 되는지. 우리 규칙은 "보지 않는다"이다.
 

@@ -149,3 +149,14 @@ def test_call_sends_reasoning_effort_and_room_for_it(tmp_path, monkeypatch):
     call_astra("s", "u", {}, [{"type": "function", "name": "f", "parameters": {}}], run_id="r",
                ledger=Ledger(tmp_path / "l.jsonl"), transport=transport)
     assert sent["reasoning"] == {"effort": "low"} and sent["max_output_tokens"] >= 4000
+
+
+def test_reasoning_can_be_turned_off(tmp_path, monkeypatch):
+    from harness.astra import call_astra
+    from harness.budget import Ledger
+    monkeypatch.setenv("ASTRA_REASONING_EFFORT", "none")
+    sent = {}
+    call_astra("s", "u", {}, [{"type": "function", "name": "f", "parameters": {}}], run_id="r",
+               ledger=Ledger(tmp_path / "l.jsonl"),
+               transport=lambda p, t: sent.update(p) or {"usage": {}, "output": []})
+    assert "reasoning" not in sent
