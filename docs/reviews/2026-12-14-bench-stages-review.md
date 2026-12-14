@@ -36,3 +36,14 @@
 | 15 | C | 단가 override 유지, 과거 기록은 소급하지 않음 | 이미 그렇다(환경변수가 우선) |
 
 `uv run pytest`: 157 passed.
+
+## 머지 전 최종 검수 (Opus, `origin/main...harness/bench-stages`)
+
+BLOCKING은 없었다. Arena의 `_predicate_repr`, `progress_terms`, `episode_recorder_manager`와 대조해 파싱을 확인했고, 렌더된 목표문은 최대 1061자다. NON-BLOCKING 지적은 이렇게 처리했다.
+- DEV_RESULT steer에 벤치 요약(`bench_summary`: 도달 단계/종료 원인)을 넣고, trace 값은 "정책 자기 보고"로 이름을 붙였다. 진입 거절 사유 문구도 LIFTED 기준으로 고쳤다.
+- `ASTRA_REASONING_EFFORT=none`이면 `reasoning`을 보내지 않는다. RUNBOOK에 "medium으로 올리면 출력 상한도 늘린다"를 적었다.
+- AGENTS: "목표 하나에 최대 5 s", `terminated_by`의 `a+b`·none, step은 초로 바꾸지 않는다.
+- 보류: h1에서 `bench_stage`가 낮게 표시되는 문제. S5의 failures.md 표시에만 영향이 있고 진입 조건과는 무관하다.
+- 확인하지 못한 것(현장): 실제 행의 `predicate_name`, gpt-6-astra가 `reasoning`과 함수 도구 `tool_choice: required`를 함께 받는지(G5 로그로 확인), 손목 카메라가 실제로 렌더되는지.
+
+`uv run pytest`: 159 passed.
