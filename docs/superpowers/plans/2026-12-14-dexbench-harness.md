@@ -19,7 +19,9 @@
 | v0 → v1 | ChatGPT Web (GPT, High) 67항목 | 대화: chatgpt.com/c/6b1f28b6-d6d8-83e8-8496-4f5b1b1ca97c, 반영표 6절 |
 | v1 | Claude가 주요 주장을 DexBench 코드로 재확인 | 6절 "확인" 열 |
 | v1 → v1.1 | ChatGPT Web (GPT-6.2 High): /goal 목표문·운영 규칙·steer·전환 규칙 설계 | `docs/reviews/2026-12-14-goal-prompts-gpt62.md` |
-| v1.1 → | Astra(`gpt-6-astra`, codex exec) 실행자 관점 검토 — 11:16 이후 | 같은 파일 "남은 것" |
+| v1.1 | Gemini /goal 묶음 검수 반영 | `docs/reviews/2026-12-14-goal-prompts-gemini.md` |
+| v1.2 | T3 코드 검수(Claude 검토 에이전트 12건 + Gemini 12건) 반영: 가드 HEAD 기준·이름 바꾸기·심볼릭 링크, 시도마다 새 출력 폴더, 서버 로그 파일, S6를 /goal에서 제외 | `docs/reviews/2026-12-14-t3-code-review.md` |
+| v1.2 → | Astra(`gpt-6-astra`, codex exec) 실행자 관점 검토 — 11:16 이후 | `docs/reviews/2026-12-14-goal-prompts-gpt62.md` "남은 것" |
 
 ---
 
@@ -67,7 +69,7 @@
 | S3 | `strategy/s3-astra-recovery` | Astra는 실패 진단·복구 선택·스킬 인자만 결정(불확실·실패 시에만 호출) | skills+verifier+astra | 당일 Codex (주 전략) |
 | S4 | `strategy/s4-perception` | 위치 오차가 실패의 주원인일 때만: 손바닥 카메라 서보 → 필요 시 스테레오 | +perception | 실패 유형이 가리킬 때 |
 | S5 | `strategy/s5-h1-planb` | h1 독립 정책. l2 환경 자체가 막혔을 때만 | — | 조건부 |
-| S6 | `strategy/s6-official-astra-diag` | 공식 `astra_l1_shapes` 2행 진단(비용 상한 `--set cost_budget_usd=2`), 나란히 보여줄 실패 영상용 | — | 여유 있을 때 |
+| S6 | `strategy/s6-official-astra-diag` | 공식 `astra_l1_shapes` 진단. pilot 20행 고정(slices·shard 불가)이고 그 행이 우리 holdout이라 **/goal 전략이 아니다**: 최종 평가 때 사람이 holdout 항목으로 시간 상자 안에서만 돌림(비용 상한 `--set cost_budget_usd`) | — | 최종 평가 때 여유 있으면 |
 | — | (보류, 이슈만) GR00T | VLA 허용·서빙 GPU·체크포인트 모두 확인돼야 함 | — | 기본 계획에서 제외 |
 
 **튜닝 입력은 전략 번호가 아니라 실패 유형이다.** 정책은 에피소드마다 도달한 단계(접근/파지/들기/빼기/이동/배치)를 자기 로그(`policy_trace.jsonl`)에 남기고, 하네스가 이것을 실패 유형 표로 요약해 Codex에 준다.
@@ -84,7 +86,7 @@
 
 holdout은 공식 Astra pilot 20행과 같은 행을 노린 것이다. 현장에서 S6 또는 `--prepare_only`의 `run_manifest.json` 행 목록으로 일치 여부를 확인한다. 발표 비교 표에는 "RLWRLD 공개 결과"와 "당일 직접 측정"을 구분해 적는다. 같은 행에서 전략 간 성공/실패가 뒤바뀐 사례를 함께 보고한다.
 
-**시간 상자 (GPT-6.2 제안, strategy.toml `time_box_min`)**: 10:30–10:45 관문 · S1 40분 · S2 35분 · S3 70분 · S4/S5/S6 조건부 30분 · 정리 20분. 랍스터 룰(11:30–12:30 무렵)에는 S2→S3가 conductor로 자동으로 이어진다. 현장 실행이 느리면 S1·S2 dev 횟수를 줄여서라도 S3에 smoke 1 + dev 1을 남긴다.
+**시간 상자 (GPT-6.2 제안, strategy.toml `time_box_min`)**: 10:30–10:45 관문 · S1 40분 · S2 35분 · S3 70분 · S4/S5 조건부 30분 · 정리 20분. 랍스터 룰(11:30–12:30 무렵)에는 S2→S3가 conductor로 자동으로 이어진다. 현장 실행이 느리면 S1·S2 dev 횟수를 줄여서라도 S3에 smoke 1 + dev 1을 남긴다.
 
 **최종 평가 시간 (v1.1 추가):** 에피소드 2분이면 full 60행 = 120분, holdout 20행 = 40분 → 14:00–15:05 최종 평가 창(65분)에 둘 다 못 들어간다. 그래서 최종 평가는 **holdout 20행이 기본**, full은 `60 × sec_per_episode × 1.2 + holdout 시간`이 남은 시간에 들어갈 때만. 동결 시각은 고정 14:00이 아니라 `min(14:00, 15:05 − final_rows × sec_per_episode × 1.2 − 10분)`으로 G2 실측 뒤 계산한다.
 
@@ -260,12 +262,12 @@ def parse_rows(arena_dir: Path) -> list[dict]     # runs → rebuilds → episod
 
 **Consumes:** T3, T4, T6, `prompts/`. **Produces:**
 - `guard.py`: `revert_outside(repo: Path, allowed: tuple[str, ...]) -> list[str]`(허용 밖 변경·새 파일을 되돌리고 경로 목록 반환, `runs/guard.log`에 기록); `maybe_tag_best(repo, strategy, record: RunRecord, ledger_path) -> bool`(유효 dev이고 successes가 그 전략 기존 최고보다 크면 커밋 후 `best/<strategy>` 태그 생성, 기존 태그는 `best/<strategy>@<n>`으로 보존). `harness.run`이 실행 전 `revert_outside`, dev 실행 뒤 `maybe_tag_best`를 부른다.
-- `conductor.py`: `render(template: str, values: dict) -> str`(`{{key}}` 치환, 빠진 키면 `KeyError`); `freeze_at(sec_ep: float, final_rows: int) -> datetime`(STRATEGY_TRANSITION 정의); `time_box(strategy, sec_ep) -> timedelta`(P5); `target_for(strategy: str, B: int | None) -> int | None`(S1 6, S2 `min(10,max(B+1,min(8,B+2)))`, S3 `min(10,max(B+1,min(9,B+2)))`, S4 `min(10,B+2)`, S5 3, S6 None; B가 None이면 0으로 계산); `GoalStore(db: Path).status(thread_id) -> str | None`(읽기 전용 sqlite, `thread_goals`); `decide(ctx: Ctx) -> Action`(`prompts/STRATEGY_TRANSITION.md` P0–P7을 그대로, 순수 함수); `Driver` 인터페이스 두 구현 — `TmuxGoalDriver`(tmux 세션에 `codex -m $ASTRA_CODEX_MODEL` 실행 → `/goal <한 줄>` + Enter 전송, steer는 `codex queue --thread <id> --message`), `ExecResumeDriver`(대체: `codex exec` 첫 회 + `codex exec resume --last` 반복); CLI `python -m harness.conductor --plan conductor.toml`(전략 순서, 마감).
+- `conductor.py`: `render(template: str, values: dict) -> str`(`{{key}}` 치환, 빠진 키면 `KeyError`); `freeze_at(sec_ep: float, final_rows: int) -> datetime`(STRATEGY_TRANSITION 정의); `time_box(strategy, sec_ep) -> timedelta`(P5); `target_for(strategy: str, B: int | None) -> int | None`(S1 6, S2 `min(10,max(B+1,min(8,B+2)))`, S3 `min(10,max(B+1,min(9,B+2)))`, S4 `min(10,B+2)`, S5 3; B가 None이면 0으로 계산); `GoalStore(db: Path).status(thread_id) -> str | None`(읽기 전용 sqlite, `thread_goals`); `decide(ctx: Ctx) -> Action`(`prompts/STRATEGY_TRANSITION.md` P0–P7을 그대로, 순수 함수); `Driver` 인터페이스 두 구현 — `TmuxGoalDriver`(tmux 세션에 `codex -m $ASTRA_CODEX_MODEL` 실행 → `/goal <한 줄>` + Enter 전송, steer는 `codex queue --thread <id> --message`), `ExecResumeDriver`(대체: `codex exec` 첫 회 + `codex exec resume --last` 반복); CLI `python -m harness.conductor --plan conductor.toml`(전략 순서, 마감).
 - 전송 문자열: GOAL 템플릿 → `render` → 줄바꿈을 공백으로 합친 한 줄. 같은 steer는 `(strategy, event, run_id)` 키로 1회만(`runs/conductor_state.json`).
 - 전환 전: `pkill -f <run_id>`로 평가 프로세스 정리 확인, HANDOFF.md 없으면 장부·태그로 최소 HANDOFF.md 생성.
 - [ ] 시험(가짜 codex·tmux·sqlite):
   - `render`: 모든 키 치환, 빠진 키 `KeyError`; 결과에 `{{` 없음; `prompts/goals/*.md` 렌더 결과가 1,200자 이하이고 금지 표현(`GOAL_WRITING_RULES.md` 9항) 없음.
-  - `target_for`: B=4 → S2 6, S3 6; B=8 → S2 9, S3 9; B=None → S2 2, S3 2; B=9 → S4 10; S6 → None. B=10이면 `decide`가 S2–S4를 SKIPPED.
+  - `target_for`: B=4 → S2 6, S3 6; B=8 → S2 9, S3 9; B=None → S2 2, S3 2; B=9 → S4 10. B=10이면 `decide`가 S2–S4를 SKIPPED.
   - `decide` 표 시험: now≥hard_stop → STOP_ALL; now≥freeze_at → FREEZE; status=complete → NEXT; usage_limited → HALT(`runs/ALERT` 기록); 유효 dev 2회 연속 개선 없음 → HANDOFF(STALLED); 같은 실패 3연속 → REPEATED_FAILURE 1회만(두 번째 폴링에선 안 보냄); planned=10/completed=9는 목표 달성으로 안 침; S4 진입은 위치 오차 실패 ≥3일 때만.
   - `revert_outside`: 가짜 Codex가 `harness/run.py`·`results/dev.jsonl`·`prompts/x.md`를 고치면 되돌려지고, `policy/a.py`·`strategies/<id>/EXPERIMENTS.md`는 남음.
   - `maybe_tag_best`: 5→6이면 태그, 6→6·6→5면 그대로, planned=10/completed=8이면 그대로.

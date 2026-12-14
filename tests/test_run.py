@@ -50,8 +50,13 @@ def test_build_argv_server_model(cfg):
     assert "scripts/evaluation/run_benchmark_cell.py" in s
 
 
+def test_registered_model_only_on_hidden_tiers(cfg):
+    with pytest.raises(ValueError):
+        R.load_spec(cfg.repo, "s6-official-astra-diag", "smoke")
+
+
 def test_build_argv_registered_model(cfg):
-    spec = R.load_spec(cfg.repo, "s6-official-astra-diag", "smoke")
+    spec = R.load_spec(cfg.repo, "s6-official-astra-diag", "holdout")
     argv = R.build_argv(spec, cfg, "RID", "sha")
     assert "--slices" not in argv and "--model-entry" not in argv
     assert argv[argv.index("--model") + 1] == "astra_l1_shapes"
@@ -77,7 +82,7 @@ def test_run_key_depends_on_sha_flags_model(cfg):
 
 def test_run_cell_counts_rows_and_writes_dev_ledger(cfg, tmp_path):
     rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
-    assert rec.status == "ok", rec.note
+    assert rec.status == "incomplete", rec.note  # one of two rows ran
     assert (rec.planned, rec.completed, rec.successes) == (2, 1, 1)
     first = rec.rows[0]
     assert first["run"] == "train_0" and first["success"] is True and first["stage"] == "SETTLE"
@@ -98,7 +103,9 @@ def test_holdout_goes_to_holdout_ledger_only(cfg):
     assert not (cfg.repo / "results/dev.jsonl").exists()
 
 
-def test_same_run_key_ok_is_not_rerun(cfg, tmp_path):
+def test_same_run_key_ok_is_not_rerun(cfg, tmp_path, monkeypatch):
+    from tests.conftest import FIXTURES
+    monkeypatch.setenv("FAKE_FIXTURE", str(FIXTURES / "arena_smoke_full"))
     spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
     first = R.run_cell(spec, cfg)
     n = len(_log(tmp_path))
@@ -181,13 +188,84 @@ def test_run_record_sums_astra_ledger_for_its_run(cfg, monkeypatch):
     import harness.run as RR
     real_attempt = RR._attempt
 
-    def attempt(spec, cfg_, run_id, sha):
+    def attempt(spec, cfg_, run_id, sha, n):
         led = Ledger(cfg_.host_out_root / "astra_ledger.jsonl")
         res = led.reserve(run_id, 0.2)
         led.settle(res, 0.05)
         led.settle(led.reserve("other-run", 0.2), 0.1)
-        return real_attempt(spec, cfg_, run_id, sha)
+        return real_attempt(spec, cfg_, run_id, sha, n)
 
     monkeypatch.setattr(RR, "_attempt", attempt)
     rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
     assert rec.astra_calls == 1 and abs(rec.astra_usd - 0.05) < 1e-9
+
+
+def test_incomplete_run_is_not_cached(cfg, tmp_path):
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
+    R.run_cell(spec, cfg)
+    n = len(_log(tmp_path))
+    R.run_cell(spec, cfg)
+    assert len(_log(tmp_path)) > n
+
+
+def test_retry_uses_a_fresh_output_dir(cfg, tmp_path, monkeypatch):
+    monkeypatch.delenv("FAKE_FIXTURE")
+    monkeypatch.setenv("FAKE_EXIT", "1")
+    R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
+    outs = [e["argv"][e["argv"].index("--output") + 1] for e in _log(tmp_path) if "--output" in e["argv"]]
+    assert len(outs) == 2 and outs[0] != outs[1]
+
+
+def test_bad_trace_lines_do_not_lose_the_run(cfg, tmp_path, monkeypatch):
+    fx = tmp_path / "fx"
+    import shutil
+    from tests.conftest import FIXTURES
+    shutil.copytree(FIXTURES / "arena_smoke_full", fx)
+    (fx / "policy_trace.jsonl").write_text('[1, 2]\n{"episode": null}\nnot json\n'
+                                           '{"episode": 1, "stage": "GRASP", "event": "fail", "failure_type": "grasp_miss"}\n')
+    monkeypatch.setenv("FAKE_FIXTURE", str(fx))
+    rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
+    assert rec.status == "ok"
+    assert rec.rows[1]["failure_type"] == "grasp_miss" and rec.rows[0]["failure_type"] is None
+
+
+def test_parse_rows_dedupes_and_normalizes(tmp_path):
+    d = tmp_path / "arena" / "train_1"
+    d.mkdir(parents=True)
+    (d / "episode_results.jsonl").write_text('{"replay_source_record_index": 3, "success": 0}\n'
+                                             '{"replay_source_record_index": 3, "success": 1}\n')
+    (tmp_path / "arena" / "train_0").mkdir()
+    (tmp_path / "arena" / "train_0" / "episode_results.jsonl").write_text('{"replay_source_record_index": 0, "success": 1}\n')
+    rows = R.parse_rows(tmp_path / "arena", order=["train_1", "train_0"])
+    assert rows == [{"run": "train_1", "index": 3, "success": True}, {"run": "train_0", "index": 0, "success": True}]
+
+
+def test_inproc_argv_prepends_pythonpath_and_no_token(cfg):
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text(
+        'path = "inproc"\npolicy = "policy.main.Policy"\nflags = { astra = false }\n')
+    argv = R.build_argv(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg, "RID", "sha1")
+    assert "DEXBENCH_POLICY_API_TOKEN" not in argv and "OPENAI_API_KEY" not in argv
+    script = argv[-1]
+    assert argv[-3:-1] == ["/bin/sh", "-c"] and 'PYTHONPATH=/ws/DexBench/outputs/ours/code/sha1:"$PYTHONPATH"' in script
+    assert "run_benchmark_cell.py" in script and "--model-entry" in script
+
+
+def test_server_env_drops_unrelated_secrets():
+    spec = R.RunSpec("s", "l2", "train", "smoke", "server", "p:C", None, {"astra": False}, 10)
+    base = {"PATH": "/bin", "OPENAI_API_KEY": "sk-x", "AWS_SECRET_ACCESS_KEY": "a", "ASTRA_MODEL": "m"}
+    env = R.server_env(spec, base, {"DEXBENCH_TRACE_PATH": "/t"})
+    assert env == {"PATH": "/bin", "ASTRA_MODEL": "m", "DEXBENCH_TRACE_PATH": "/t"}
+    spec2 = R.RunSpec("s", "l2", "train", "smoke", "server", "p:C", None, {"astra": True}, 10)
+    assert R.server_env(spec2, base, {})["OPENAI_API_KEY"] == "sk-x"
+
+
+def test_strategy_toml_read_from_start_tag(cfg):
+    git(cfg.repo, "tag", "start/s0-smoke")
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "server"\npolicy = "x:Y"\ntimeout_min = 999\n')
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
+    assert spec.timeout_s != 999 * 60 and spec.policy == "dexbench_policy_server.example:HoldPose"
+
+
+def test_bad_strategy_id_refused(cfg):
+    with pytest.raises(ValueError):
+        R.load_spec(cfg.repo, "../harness", "smoke")
