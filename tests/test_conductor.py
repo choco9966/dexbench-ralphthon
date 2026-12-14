@@ -751,7 +751,7 @@ def test_exec_driver_reports_a_codex_usage_limit_not_blocked(tmp_path):
     d = C.ExecResumeDriver(tmp_path, "m", popen=P)
     d.start("s1-skills", "goal")
     (tmp_path / "runs/codex_s1-skills_0.log").write_text(
-        "session id: 0199a7a0-1111-2222-3333-444455556666\nERROR: You’ve hit your usage limit. Upgrade to Pro "
+        "session id: 0199a7a0-1111-2222-3333-444455556666\nERROR: You’ve " + C.USAGE_LIMIT + ". Upgrade to Pro "
         "... or try again at 4:17 PM.\n")
     assert d.status() == "usage_limited"
     assert C.decide(C.Ctx(now=DAY, strategy="s1-skills", goal_status="usage_limited", records=[], B=None, target=4,
@@ -776,7 +776,7 @@ def test_tmux_driver_reads_a_usage_limit_off_the_screen(monkeypatch, tmp_path):
     d = C.TmuxGoalDriver(tmp_path, "m", store=Store(), run=run, log=lambda m: None)
     d.start("s1-skills", "goal")
     assert d.status() == "active"
-    screen[0] = "■ You’ve hit your usage limit. Upgrade to Pro ... try again at 4:17 PM."
+    screen[0] = "■ You’ve " + C.USAGE_LIMIT + ". Upgrade to Pro ... try again at 4:17 PM."
     assert d.status() == "usage_limited"
 
 
@@ -883,3 +883,24 @@ def test_fallback_base_is_the_latest_ok_run_when_no_dev_was_valid():
     other = dict(rec("s3-astra-recovery", "smoke", 0), git_sha="ddd", run_id="s4")
     assert C.fallback_base([smoke, later, lost, other], ["s1-skills"]) == "bbb"
     assert C.fallback_base([lost], ["s1-skills"]) is None
+
+
+def test_the_usage_limit_phrase_appears_nowhere_in_the_repo():
+    """An agent that prints a file must not put the phrase in the exec log or on the TUI screen."""
+    root = Path(__file__).parents[1]
+    hits = subprocess.run(["git", "-C", str(root), "grep", "-l", "-i", C.USAGE_LIMIT], capture_output=True, text=True)
+    assert hits.stdout == ""
+
+
+def test_infra_rows_forget_a_crash_once_a_later_run_is_ok():
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None},
+                                                                  {"run": "train_1", "index": 10, "success": None}])
+    ok = rec("s1-skills", "smoke", 0)
+    assert C.infra_rows([lost, ok]) == 0 and C.infra_rows([ok, lost]) == 2
+    claim = {"s1-skills": {"blocker": "l2_env"}}
+    assert not C.l2_env_broken([lost, ok], claim)
+
+
+def test_blocker_evidence_skips_yaml_null_strings():
+    text = C.blocker_evidence({"s1-skills": {"blocker": "null"}, "s2-verifier": {"blocker": "UNKNOWN"}}, [])
+    assert "s1-skills" not in text and "s2-verifier" not in text

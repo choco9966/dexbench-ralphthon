@@ -19,7 +19,7 @@
 - 경로 가드: harness.run이 실행 전에 되돌림(코드).
 
 ## P1 목표 상태
-TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDriver는 "프로세스 종료 + HANDOFF.md 존재 → complete, 종료했는데 HANDOFF 없음 → 재개 1회 후 blocked".
+TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDriver는 "프로세스 종료 + HANDOFF.md 존재 → complete, 종료했는데 HANDOFF 없음 → 재개 3회 후 blocked". 두 드라이버 모두 Codex 사용량 한도 문구를 보면 usage_limited → HALT.
 - complete → HANDOFF.md의 `outcome` 읽기(P7). 어떤 HANDOFF든 `blocker: l2_env`이고 장부에 S1–S4의 infra_fail 행이 1개 이상이면 남은 l2 전략(S2–S4)은 P6에서 SKIPPED, S5 검토(장부 근거 없는 주장은 무시). 아니면 다음 전략.
 - blocked → complete+BLOCKED와 같게 처리.
 - usage_limited → 새 목표를 만들지 않고 정지, `runs/ALERT` 기록(사람 필요).

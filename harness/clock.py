@@ -12,5 +12,8 @@ KST = ZoneInfo("Asia/Seoul")
 
 
 def now_kst() -> datetime:
-    shift = float(os.environ.get("DEXBENCH_REHEARSAL_SHIFT_MIN") or 0)
+    try:
+        shift = float(os.environ.get("DEXBENCH_REHEARSAL_SHIFT_MIN") or 0)
+    except ValueError:
+        shift = 0.0
     return datetime.now(KST) - timedelta(minutes=shift)

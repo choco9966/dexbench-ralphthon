@@ -43,9 +43,10 @@ HARD_STOP = (14, 30)
 LATEST_FREEZE = (14, 0)
 L2_STRATEGIES = ("s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception")
 OUTCOMES = ("TARGET_MET", "EXHAUSTED", "STALLED", "TIME_LIMIT", "BUDGET_LIMIT", "USAGE_LIMIT", "BLOCKED", "SKIPPED")
-USAGE_LIMIT = "You\u2019ve hit your usage limit"
-"""What Codex prints when the account's usage limit is reached (codex-cli 0.162.0, exec and TUI). Escaped here so
-an agent that prints this file does not trip the check."""
+USAGE_LIMIT = "hit your " + "usage limit"
+"""What Codex prints when the account's usage limit is reached ("You've hit your ...", codex-cli 0.162.0, exec and
+TUI; no apostrophe, which varies). Split so the phrase appears nowhere in the repo: an agent printing a file (seen in
+the exec log and on the TUI screen) must not trip the check."""
 FORBIDDEN = ("완벽하게 해결할 때까지", "모든 가능성", "될 때까지 계속", "가능한 모든 방법", "충분히 개선되면", "적절한 수준")
 
 
@@ -262,7 +263,11 @@ def decide(ctx: Ctx) -> Action:
 
 
 def infra_rows(records: list[dict], task: str = "l2") -> int:
-    """Distinct (run, row) that a run lost to infra_fail (never ran), any tier."""
+    """Distinct (run, row) that a run lost to infra_fail (never ran), any tier, since the last ok run of the task:
+    an ok run after a crash shows the environment works (a crash can be our own import or setup error)."""
+    ours = [r for r in records if r.get("task", "l2") == task and r.get("strategy") in L2_STRATEGIES]
+    last_ok = max((i for i, r in enumerate(ours) if r.get("status") == "ok"), default=-1)
+    records = ours[last_ok + 1:]
     lost = {(r.get("tier"), row.get("run"), row.get("index")) for r in records  # S1–S4 only, not site checks
             if r.get("status") == "infra_fail" and r.get("task", "l2") == task and r.get("strategy") in L2_STRATEGIES
             for row in r.get("rows", []) if row.get("success") is None}
@@ -278,7 +283,8 @@ def l2_env_broken(records: list[dict], handoffs: dict[str, dict]) -> bool:
 
 def blocker_evidence(handoffs: dict[str, dict], records: list[dict]) -> str:
     """S5's reason as its goal states it: the handoffs that named a blocker, and the ledger's lost l2 rows."""
-    named = [f"{k}: {v['blocker']}" for k, v in handoffs.items() if (v or {}).get("blocker")]
+    named = [f"{k}: {v['blocker']}" for k, v in handoffs.items()
+             if str((v or {}).get("blocker") or "").lower() not in ("", "null", "none", "unknown")]
     return "; ".join([*named, f"l2 rows lost to infra_fail: {infra_rows(records)}"])
 
 
@@ -829,9 +835,9 @@ class Conductor:
         self._write_done(data)
 
     def _freeze_now(self, records: list[dict]) -> datetime:
-        """The freeze, earlier when S3 holds the l2 best (its episodes take x1.5 in the final evaluation)."""
+        """The freeze, earlier when S3 or S4 holds the l2 best (Astra: episodes take x1.5 in the final evaluation)."""
         _, src = best_of(records, list(L2_STRATEGIES))
-        if src == "s3-astra-recovery":
+        if src in ("s3-astra-recovery", "s4-perception"):
             return min(self.base_freeze, freeze_at(self.day, sec_ep_for(src, self.plan.sec_per_episode),
                                                    self.plan.final_rows))
         return self.base_freeze
@@ -1070,8 +1076,13 @@ def main(argv: list[str] | None = None) -> int:
     conductor = Conductor(args.repo, plan, factory, astra_usage=lambda: (ledger.spent(), ledger.reserved()),
                           stop=lambda: stop_eval(args.repo, lambda run_id: _kill_in_container(cfg, run_id)),
                           preflight=lambda strategy: h1_preflight(args.repo, cfg, plan.policy_path))
+    shift = os.environ.get("DEXBENCH_REHEARSAL_SHIFT_MIN")
     conductor.log(f"plan: sec_per_episode={plan.sec_per_episode} policy_path={plan.policy_path} "
-                  f"astra_ok={plan.astra_ok} freeze={conductor.freeze:%H:%M}")
+                  f"astra_ok={plan.astra_ok} freeze={conductor.freeze:%H:%M}"
+                  + (f" REHEARSAL clock shift={shift} min" if shift else ""))
+    if shift:
+        conductor._alert(f"{conductor.now()} DEXBENCH_REHEARSAL_SHIFT_MIN={shift} is set: the clock is shifted "
+                         f"(unset it on site)\n")
     print(conductor.run_all())
     return 0
 
