@@ -47,6 +47,7 @@ cp conductor.example.toml conductor.toml   # model은 현장 Codex 모델 목록
 - `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다.
 - 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 키는 argv나 파일에 쓰지 않는다.
 - `codex login` 상태와 `/goal` 사용 가능 여부를 확인한다.
+- `tmux`가 있어야 한다(`which tmux`). 없고 설치도 못 하면 `conductor.toml`에 `driver = "exec"`를 넣는다(`codex exec` + resume, steer가 실행 사이에만 들어감).
 
 ## 4. 관문 (10:30–10:45)
 
