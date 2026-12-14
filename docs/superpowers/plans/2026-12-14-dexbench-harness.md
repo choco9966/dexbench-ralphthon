@@ -21,6 +21,8 @@
 | v1 → v1.1 | ChatGPT Web (GPT-6.2 High): /goal 목표문·운영 규칙·steer·전환 규칙 설계 | `docs/reviews/2026-12-14-goal-prompts-gpt62.md` |
 | v1.1 | Gemini /goal 묶음 검수 반영 | `docs/reviews/2026-12-14-goal-prompts-gemini.md` |
 | v1.2 | T3 코드 검수(Claude 검토 에이전트 12건 + Gemini 12건) 반영: 가드 HEAD 기준·이름 바꾸기·심볼릭 링크, 시도마다 새 출력 폴더, 서버 로그 파일, S6를 /goal에서 제외 | `docs/reviews/2026-12-14-t3-code-review.md` |
+| v1.3 | 전략별 Gemini 검토(S1–S6, S2 재실행) 반영: 목표문·상한·진입 조건 | `docs/reviews/strategies/` |
+| v1.3 | T4–T7 코드 검수(Claude 15건 + Gemini 15건) 반영: 전략 시작 직후 유휴 판정, 이전 전략 끝 커밋에서 시작, 동결·전환 때 평가 미중지, KST, steer 값, HANDOFF 파싱, 재시작, 장부 flush. T8 경로 A = 키트 `ServedPolicy`를 벤치 클라이언트 코덱으로 프로세스 안에서 호출(`policy/inproc.py`) | `docs/reviews/2026-12-14-t4-t7-code-review.md` |
 | v1.2 → | Astra(`gpt-6-astra`, codex exec) 실행자 관점 검토 — 11:16 이후 | `docs/reviews/2026-12-14-goal-prompts-gpt62.md` "남은 것" |
 
 ---
