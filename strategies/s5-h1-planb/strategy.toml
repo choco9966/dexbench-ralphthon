@@ -1,0 +1,7 @@
+# h1 (plate stacking): run with --task h1.
+path = "inproc"
+policy = "policy.h1.main:Policy"
+flags = { skills = true }
+max_smoke = 2
+max_dev = 1
+time_box_min = 40
