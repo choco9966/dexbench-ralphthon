@@ -86,6 +86,14 @@ def revert_outside(repo: Path, allowed: tuple[str, ...]) -> list[str]:
     return undone
 
 
+def ensure_identity(repo: Path) -> None:
+    """A host without user.email and with a bare hostname makes every ``git commit`` fail: give the repo one."""
+    ok = subprocess.run(["git", "-C", str(repo), "var", "GIT_COMMITTER_IDENT"], capture_output=True).returncode == 0
+    if not ok:
+        _git(repo, "config", "user.name", "dexbench-harness")
+        _git(repo, "config", "user.email", "harness@localhost")
+
+
 def snapshot(repo: Path, allowed: tuple[str, ...], message: str) -> str:
     """Commit what changed inside ``allowed`` (nothing else) and return HEAD."""
     in_head = head_files(repo)
@@ -93,6 +101,7 @@ def snapshot(repo: Path, allowed: tuple[str, ...], message: str) -> str:
     if present:
         _git(repo, "add", "-A", "--", *present)
         if _git(repo, "diff", "--cached", "--name-only").strip():
+            ensure_identity(repo)
             _git(repo, "commit", "-q", "--no-verify", "-m", message)
     return _git(repo, "rev-parse", "HEAD").strip()
 

@@ -110,7 +110,7 @@ p6() {  # l2's cell without episodes, then one row with DexBench's own HoldPose 
   [ -f "$REPO/harness.toml" ] || { bad "no harness.toml"; fix "cp harness.example.toml harness.toml (P4 prints the values)"; return; }
   dexec /isaac-sim/python.sh scripts/evaluation/run_benchmark_cell.py --task l2 --cell train --version v1 \
     --model ours-preflight --model-entry '{"key":"ours-preflight","label":"ours-preflight","note":"P6","policy":{"type":"dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"}}' \
-    --slices '{"train_0":[0,1]}' --checkpoint preflight --prepare_only --output "$WS/outputs/ours/preflight-$(date +%s)" \
+    --slices '{"train_0":[10,11]}' --checkpoint preflight --prepare_only --output "$WS/outputs/ours/preflight-$(date +%s)" \
     > "$LOGS/P6a.log" 2>&1 && ok "l2 train prepare_only" || { bad "prepare_only (see $LOGS/P6a.log)"; fix "frozen rows (P2)"; return; }
   uv run python -m harness.run --strategy s0-builtin --tier smoke --fresh && ok "s0-builtin: one l2 row" \
     || { bad "s0-builtin"; fix "scene/assets/cameras: runs/<run_id>/ and the benchmark log"; }

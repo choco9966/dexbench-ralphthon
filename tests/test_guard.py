@@ -59,3 +59,16 @@ def test_shadow_seeded_from_existing_ledger_and_lives_outside_repo(repo):
     ledger.write_text('{"forged": 1}\n')
     assert guard.restore_ledgers(repo) == ["results/dev.jsonl"]
     assert ledger.read_text() == '{"old": 1}\n{"new": 2}\n'
+
+
+def test_snapshot_commits_on_a_host_without_git_identity(repo, tmp_path, monkeypatch):
+    for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "EMAIL"):
+        monkeypatch.delenv(k, raising=False)
+    empty = tmp_path / "gitconfig"
+    empty.write_text("")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    git(repo, "config", "user.useConfigOnly", "true")  # stands in for "unable to auto-detect email"
+    (repo / "policy/a.py").write_text("x = 1\n")
+    sha = guard.snapshot(repo, ALLOWED, "run r1")
+    assert git(repo, "log", "-1", "--format=%s %ae", sha) == "run r1 harness@localhost"

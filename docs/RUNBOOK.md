@@ -68,7 +68,7 @@ scripts/site/preflight.sh status
 ```
 
 - `cp harness.example.toml harness.toml`. `USER`를 바꾸면 끝이다(경로는 이미지 기준으로 적혀 있음). `cp conductor.example.toml conductor.toml`. `model`은 현장 Codex 모델 목록에서 확인한다.
-- `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다. 같은 폴더에서 리허설을 했다면 `runs/conductor_*.json`, `runs/active_eval.json`, `runs/ALERT`, 리허설 태그(`best/*`, `start/*`)도 지운다. conductor는 다른 날짜의 상태 파일을 무시하지만, 태그는 남는다.
+- `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다. 같은 폴더에서 리허설을 했다면 `runs/conductor_*.json`, `runs/active_eval.json`, `runs/ALERT`, 리허설 태그(`best/*`, `start/*`)도 지운다. conductor는 다른 날짜의 상태 파일을 무시하지만, 태그는 남는다. 장부 그림자 `../.dexbench-ralphthon-harness/`도 지운다(`rm -rf ../.dexbench-ralphthon-harness`). 남아 있으면 첫 `harness.run`이 리허설 장부를 되살린다.
 - 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 그래서 환경을 바꾼 뒤에는 `tmux -L dexbench kill-server`로 그 서버를 내린다. 키는 argv나 파일에 쓰지 않는다.
 - `codex login`(헤드리스 서버면 `codex login --device-auth`). 그다음 `scripts/site/preflight.sh A0`.
 - `ACCEPT_EULA=Y`는 NVIDIA 약관에 동의한 뒤에만 export한다(P4가 확인한다).
@@ -136,8 +136,9 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 
 1. 고를 정책: `results/dev.jsonl`에서 유효 dev(planned=10, completed=10, status=ok) 중 l2 성공 수가 가장 많은 전략. 그 전략의 `best/<id>` 태그를 쓴다.
    ```bash
-   git tag -l 'best/*' && git checkout -B final best/<id>
+   git tag -l 'best/*' && git checkout -f -B final best/<id> && git clean -fdq -- policy tests/policy
    ```
+   `-f`와 `clean`은 동결 때 남은 평가 안 된 `policy/` 수정을 버린다. 없으면 그 수정이 `final`로 넘어와 holdout 첫 실행이 커밋해 버린다.
    S6을 돌릴 거라면 그 설정을 이 커밋에 넣어 둔다. 커밋하지 않으면 앞 항목의 경로 가드가 지운다.
    ```bash
    git checkout strategy/s6-official-astra-diag -- strategies/s6-official-astra-diag && git commit -m "final: add S6 settings"

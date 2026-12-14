@@ -213,6 +213,8 @@ def build_argv(spec: RunSpec, cfg: HarnessConfig, run_id: str, git_sha: str, att
         env += ["-e", TOKEN_ENV]
     if _wants_astra(spec) and spec.path != "server" and os.environ.get("OPENAI_API_KEY"):
         env += ["-e", "OPENAI_API_KEY"]
+    if spec.path != "server":  # path B's server gets these through server_env; names only, values from the env
+        env += [a for k in sorted(os.environ) if k.startswith("ASTRA_") and k != "ASTRA_LEDGER_PATH" for a in ("-e", k)]
     bench = ["scripts/evaluation/run_benchmark_cell.py", "--task", spec.task, "--cell", spec.cell,
              "--model", model_key(spec), "--version", cfg.version]
     entry = model_entry(spec, cfg)

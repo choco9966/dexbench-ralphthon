@@ -7,4 +7,4 @@ max_dev = 0
 time_box_min = 15
 
 [slices]
-smoke = { train_0 = [0, 1] }
+smoke = { train_0 = [10, 11] }   # row 0 is a holdout row

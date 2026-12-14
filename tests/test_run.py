@@ -397,8 +397,18 @@ def test_builtin_path_runs_dexbench_hold_pose_on_one_row(cfg):
     argv = R.build_argv(spec, cfg, "rid", "sha")
     entry = json.loads(argv[argv.index("--model-entry") + 1])
     assert entry["policy"] == {"type": R.BUILTIN_HOLD}
-    assert json.loads(argv[argv.index("--slices") + 1]) == {"train_0": [0, 1]}
+    assert json.loads(argv[argv.index("--slices") + 1]) == {"train_0": [10, 11]}
     assert R.planned_rows("smoke", spec.path, spec.slices) == 1
     assert R.TOKEN_ENV not in argv and not any("PYTHONPATH" in a for a in argv)
     with pytest.raises(ValueError):
         R.load_spec(cfg.repo, "s0-builtin", "smoke", conf={"path": "sim"})
+
+
+def test_inproc_argv_passes_astra_settings_by_name(cfg, monkeypatch):
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "inproc"\npolicy = "policy.main.Policy"\n')
+    monkeypatch.setenv("ASTRA_USD_PER_MTOK_IN", "12")
+    monkeypatch.setenv("ASTRA_MODEL", "m")
+    argv = R.build_argv(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg, "RID", "sha1")
+    pairs = {argv[i + 1] for i, a in enumerate(argv) if a == "-e"}
+    assert {"ASTRA_USD_PER_MTOK_IN", "ASTRA_MODEL"} <= pairs and "12" not in argv
+    assert sum(p.startswith("ASTRA_LEDGER_PATH") for p in pairs) == 1

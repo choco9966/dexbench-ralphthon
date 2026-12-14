@@ -518,6 +518,8 @@ def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | 
     if lock.is_file():  # left by a git killed with the session
         lock.unlink()
         notes.append("removed a stale .git/index.lock")
+    from harness.guard import ensure_identity, restore_ledgers
+    ensure_identity(repo)  # stash and commit below need one
     own = [d for d in OWN if (repo / d).exists()]
     if own:  # unstage first, so files the agent added but never committed are cleaned too
         _git(repo, "reset", "-q", "HEAD", "--", *own, check=False)
@@ -554,7 +556,6 @@ def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | 
             notes.append(f"strategy.toml path set to {want}")
     elif not toml.is_file():
         notes.append(f"no strategies/{strategy}/strategy.toml")
-    from harness.guard import restore_ledgers
     if restore_ledgers(repo):  # an agent committed results/ on its branch: the checkout above deleted the ledger
         notes.append("restored results/ ledgers from their shadow")
     _git(repo, "add", "-A", "--", *[d for d in OWN if (repo / d).exists()], check=False)

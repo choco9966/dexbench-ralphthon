@@ -39,4 +39,16 @@
 | C7 | P6: harness.toml이 없으면 harness.run이 다른 경로를 봄 | 없으면 FAIL + 고칠 곳 |
 | C8 | G6: 실패한 smoke 줄도 통과. complete인데 줄이 없으면 15분을 다 기다림 | 새 줄 중 s0-smoke ok·완료 행이 있어야 통과. complete면 바로 판정 |
 
-`uv run pytest`: 152 passed.
+## 머지 전 최종 검수 (Opus, `origin/main...harness/site-bringup`)
+
+| # | 지적 | 확인 | 반영 |
+|---|---|---|---|
+| M1 | 동결 때 남은 평가 안 된 `policy/` 수정이 `git checkout -B final best/<id>`를 타고 넘어와 holdout 첫 실행이 커밋함 | scratch 저장소 재현(리뷰어), `snapshot`이 `add -A policy/` | RUNBOOK 7절: `checkout -f -B … && git clean -fdq -- policy tests/policy` |
+| M2 | git 사용자 정보가 없는 호스트면 관문은 모두 통과하고 에이전트 실행만 전부 infra_fail(`snapshot` 커밋 실패). 시험은 `GIT_*` 환경변수로 가려짐 | `guard.snapshot`, `prepare_branch` 커밋 `check=False` | `guard.ensure_identity`: `git var GIT_COMMITTER_IDENT`가 실패하면 저장소 로컬 `user.name/email` 설정. snapshot 커밋 전·`prepare_branch` 시작 때 호출. 시험은 고치기 전 실패 확인 |
+| M3 | 경로 A에서 `ASTRA_*`(단가·모델·한도)가 컨테이너로 안 넘어가 기본 단가로 집계 → $40/$50 한도가 늦게 걸림 | `build_argv`의 `-e` 목록, 경로 B만 `server_env` | 경로 B가 아니면 `ASTRA_*` 이름을 `-e`로 넘김(값은 환경에서, `ASTRA_LEDGER_PATH`는 기존 값 유지) |
+| M4 | RUNBOOK 정리 목록에 장부 그림자(`../.dexbench-ralphthon-harness`)가 없어 리허설 장부가 되살아남 | `guard.state_dir` | RUNBOOK 3절에 `rm -rf` 추가 |
+| M5 | 경로 가드가 HEAD 기준(에이전트가 `harness/`를 커밋하면 우회) | 맞음 | 보류: 에이전트가 커밋하지 않는 규칙 + conductor가 전략마다 root에서 하네스를 다시 가져옴. 대회 후 |
+| M6 | conductor가 그림자 대신 실제 장부를 읽음 | 맞음, 다음 `harness.run`이 되돌림 | 보류(영향 작음) |
+| M7 | s0-builtin smoke가 holdout 행 `train_0[0]` | `SLICES["holdout"]` = [0,10) | `[10, 11]`로. P6 prepare_only도 같은 행 |
+
+`uv run pytest`: 154 passed.
