@@ -36,3 +36,10 @@ def test_missing_or_broken_video_returns_empty(tmp_path):
     bad.write_bytes(b"not a video")
     assert key_frames(bad, tmp_path / "f") == []
     assert run_frames(tmp_path / "nothing", tmp_path / "f") == []
+
+
+def test_duration_not_available_is_no_frames(tmp_path, monkeypatch):
+    import subprocess as sp
+    from harness import frames as F
+    monkeypatch.setattr(F.subprocess, "run", lambda *a, **k: sp.CompletedProcess(a, 1, "", "  Duration: N/A, start: 0"))
+    assert F.key_frames(tmp_path / "x.mp4", tmp_path / "out") == []

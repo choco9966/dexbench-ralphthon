@@ -7,8 +7,10 @@ The API key is read from ``OPENAI_API_KEY`` by the transport and never written a
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
+import math
 import os
 import time
 import urllib.request
@@ -62,8 +64,16 @@ def _valid(value: Any, schema: dict) -> bool:
         if schema.get("additionalProperties") is False and set(value) - set(props):
             return False
         return all(_valid(value[k], props[k]) for k in value if k in props)
+    if kind == "array":
+        if not isinstance(value, list):
+            return False
+        if "minItems" in schema and len(value) < schema["minItems"]:
+            return False
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            return False
+        return all(_valid(v, schema.get("items", {})) for v in value)
     if kind in ("number", "integer"):
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
             return False
         if kind == "integer" and not float(value).is_integer():
             return False
@@ -92,7 +102,8 @@ def call_astra(system: str, user: str, images: dict[str, np.ndarray], tools: lis
                transport: Callable[[dict, float], dict] | None = None) -> AstraResult:
     model = model or os.environ.get("ASTRA_MODEL", DEFAULT_MODEL)
     p_in, p_out = _price()
-    estimate = est_usd if est_usd is not None else 4000 * p_in + max_output_tokens * p_out + 0.005 * len(images)
+    floor = 4000 * p_in + max_output_tokens * p_out + 0.005 * len(images)
+    estimate = max(est_usd, floor) if est_usd is not None and math.isfinite(est_usd) else floor
     res_id = ledger.reserve(run_id, estimate)
     if res_id is None:
         return AstraResult(False, None, None, "budget")
@@ -110,10 +121,17 @@ def call_astra(system: str, user: str, images: dict[str, np.ndarray], tools: lis
         reason: Reason = "timeout" if "timed out" in str(error) else "http"
         ledger.settle(res_id, estimate, reason=reason, model=model)
         return AstraResult(False, None, None, reason, latency_s=time.time() - t0)
+    except (http.client.HTTPException, ValueError, TypeError):  # a broken connection or a body that is not JSON
+        ledger.settle(res_id, estimate, reason="http", model=model)
+        return AstraResult(False, None, None, "http", latency_s=time.time() - t0)
     latency = time.time() - t0
-    usage = response.get("usage") or {}
-    cost = usage.get("input_tokens", 0) * p_in + usage.get("output_tokens", 0) * p_out if usage else estimate
-    calls = [o for o in response.get("output", []) if o.get("type") == "function_call"]
+    try:
+        usage = response.get("usage") or {}
+        cost = usage.get("input_tokens", 0) * p_in + usage.get("output_tokens", 0) * p_out if usage else estimate
+        calls = [o for o in response.get("output") or [] if isinstance(o, dict) and o.get("type") == "function_call"]
+    except (AttributeError, TypeError):
+        ledger.settle(res_id, estimate, reason="schema", model=model)
+        return AstraResult(False, None, None, "schema", latency_s=latency)
     by_name = {t["name"]: t for t in tools}
     reason: Reason = "ok"
     tool = args = None

@@ -12,6 +12,7 @@ import os
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,7 @@ from typing import Any, Literal, Mapping
 
 from harness import guard
 from harness.budget import Ledger
+from harness.clock import now_kst
 from harness.frames import run_frames
 
 SLICES: dict[str, dict[str, list[int]] | None] = {
@@ -78,11 +80,12 @@ class RunSpec:
     cell: str
     tier: str
     path: Literal["server", "inproc", "registered"]
-    policy: str | None                 # server: kit --policy module:Class; inproc: client class path
+    policy: str | None                 # module:Class of a kit ServedPolicy (both paths)
     registered_model: str | None
     flags: Mapping[str, Any]
     timeout_s: int
     cost_budget_usd: float | None = None
+    slices: Mapping[str, list[int]] | None = None   # this tier's rows when strategy.toml overrides SLICES (h1)
 
 
 @dataclass
@@ -117,29 +120,41 @@ def _strategy_toml(repo: Path, strategy: str) -> dict:
 
 
 def load_spec(repo: Path, strategy: str, tier: str, task: str = "l2", cell: str = "train",
-              timeout_s: int | None = None) -> RunSpec:
+              timeout_s: int | None = None, conf: dict | None = None) -> RunSpec:
     guard.check_strategy(strategy)
     if tier not in SLICES:
         raise ValueError(f"no tier {tier!r}")
-    conf = _strategy_toml(repo, strategy)
+    conf = conf if conf is not None else _strategy_toml(repo, strategy)
     path = conf["path"]
     if path == "registered":
         if tier not in HIDDEN_TIERS:
             raise ValueError("a registered pilot model replays the holdout rows: run it only as holdout/full")
         if conf.get("cost_budget_usd") is None:
             raise ValueError("a registered Astra model needs cost_budget_usd in its strategy.toml")
-    rows = planned_rows(tier, path)
+    override = conf.get("slices", {}).get(tier)
+    if override is not None and (not isinstance(override, dict) or not all(
+            isinstance(v, list) and len(v) == 2 and 0 <= v[0] < v[1] for v in override.values())):
+        raise ValueError(f"slices.{tier} in strategy.toml must map Run names to [start, stop)")
+    rows = planned_rows(tier, path, override)
     default_timeout = int(conf["timeout_min"] * 60) if "timeout_min" in conf else rows * 300 + 600
     return RunSpec(strategy=strategy, task=task, cell=cell, tier=tier, path=path, policy=conf.get("policy"),
                    registered_model=conf.get("registered_model"), flags=dict(conf.get("flags", {})),
-                   timeout_s=timeout_s or default_timeout, cost_budget_usd=conf.get("cost_budget_usd"))
+                   timeout_s=timeout_s or default_timeout, cost_budget_usd=conf.get("cost_budget_usd"),
+                   slices=override)
 
 
-def planned_rows(tier: str, path: str) -> int:
+def planned_rows(tier: str, path: str, override: Mapping[str, list[int]] | None = None) -> int:
     if path == "registered":
         return PILOT_ROWS
-    slices = SLICES[tier]
+    slices = override if override is not None else SLICES[tier]
     return FULL_ROWS if slices is None else sum(b - a for a, b in slices.values())
+
+
+def spec_slices(spec: RunSpec) -> Mapping[str, list[int]] | None:
+    """The rows a run asks for: None for a registered model or the full tier."""
+    if spec.path == "registered":
+        return None
+    return dict(spec.slices) if spec.slices is not None else SLICES[spec.tier]
 
 
 def model_key(spec: RunSpec) -> str:
@@ -189,8 +204,8 @@ def build_argv(spec: RunSpec, cfg: HarnessConfig, run_id: str, git_sha: str, att
     if spec.path == "registered":
         bench += ["--set", f"cost_budget_usd={spec.cost_budget_usd}",
                   "--set", f"cost_ledger_path={out_c}/astra_cost_ledger.jsonl"]
-    elif SLICES[spec.tier] is not None:
-        bench += ["--slices", json.dumps(SLICES[spec.tier])]
+    elif spec_slices(spec) is not None:
+        bench += ["--slices", json.dumps(spec_slices(spec))]
     bench += ["--checkpoint", git_sha, "--output", out_c, "--", "--viz", "none"]
     if spec.path == "inproc":  # prepend our code to the container's own PYTHONPATH
         code = f"{cfg.container_out_root}/code/{git_sha}"
@@ -247,9 +262,9 @@ def read_trace(path: Path) -> dict[int, dict]:
 
 
 def _with_unrun(rows: list[dict], spec: RunSpec) -> list[dict]:
-    slices = None if spec.path == "registered" else SLICES[spec.tier]
+    slices = spec_slices(spec)
     if slices is None:
-        missing = planned_rows(spec.tier, spec.path) - len(rows)
+        missing = planned_rows(spec.tier, spec.path, spec.slices) - len(rows)
         return rows + [{"run": None, "index": None, "success": None}] * max(0, missing)
     out = []
     for run, (a, b) in slices.items():
@@ -346,6 +361,10 @@ def _kill_in_container(cfg: HarnessConfig, run_id: str) -> None:
         time.sleep(2 if signal == "-TERM" else 0)
 
 
+STOP = threading.Event()  # set on SIGTERM (the conductor stopping this run): kill the benchmark, keep the record
+ACTIVE = "active_eval.json"  # runs/ marker the conductor reads: which run is in flight, and its pid
+
+
 def _attempt(spec: RunSpec, cfg: HarnessConfig, run_id: str, sha: str, attempt: int) -> tuple[str, str]:
     token = secrets.token_hex(16)
     _, out_h = _out(cfg, run_id, attempt)
@@ -365,6 +384,11 @@ def _attempt(spec: RunSpec, cfg: HarnessConfig, run_id: str, sha: str, attempt: 
                                     stdout=log, stderr=subprocess.STDOUT)
             start = time.time()
             while proc.poll() is None:
+                if STOP.is_set():
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    _kill_in_container(cfg, run_id)
+                    return "timeout", "stopped by the conductor"
                 if time.time() - start > spec.timeout_s:
                     proc.kill()
                     proc.wait(timeout=10)
@@ -394,12 +418,14 @@ def _prepare_code(cfg: HarnessConfig, sha: str) -> None:
 
 def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
     allowed = guard.allowed_paths(spec.strategy)
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + f"-{secrets.token_hex(2)}-{spec.strategy}-{spec.tier}"
+    run_id = now_kst().strftime("%Y%m%d-%H%M%S") + f"-{secrets.token_hex(2)}-{spec.strategy}-{spec.tier}"
     run_dir = cfg.runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    started, t0 = datetime.now().isoformat(timespec="seconds"), time.time()
+    started, t0 = now_kst().isoformat(timespec="seconds"), time.time()
     attempts, status, note, sha, key, undone = 0, "infra_fail", "", "unknown", "", []
     rows: list[dict] = []
+    active = cfg.runs_dir / ACTIVE
+    active.write_text(json.dumps({"pid": os.getpid(), "run_id": run_id, "strategy": spec.strategy}))
     try:
         undone = guard.revert_outside(cfg.repo, allowed)
         sha = guard.snapshot(cfg.repo, allowed, f"run {run_id}")
@@ -407,12 +433,13 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
         cached = _cached(cfg, spec.tier, key)
         if cached:
             shutil.rmtree(run_dir, ignore_errors=True)
+            active.unlink(missing_ok=True)
             return RunRecord(**{**cached, "note": f"cached: {cached['run_id']} already ran this key"})
         if spec.path == "inproc":
             _prepare_code(cfg, sha)
         stop = threading.Event()
         threading.Thread(target=_progress, args=(stop, run_id, cfg.progress_every_s, t0), daemon=True).start()
-        order = list(SLICES[spec.tier] or {}) if spec.path != "registered" else None
+        order = list(spec_slices(spec) or {}) if spec.path != "registered" else None
         done: list[dict] = []
         try:
             while attempts < 2:
@@ -423,7 +450,7 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
                     status, note = "infra_fail", repr(error)
                 out_h = _out(cfg, run_id, attempts)[1]
                 done = parse_rows(out_h / "arena", order)
-                if status == "infra_fail" and not done and attempts < 2:
+                if status == "infra_fail" and not done and attempts < 2 and not STOP.is_set():
                     continue
                 break
         finally:
@@ -462,8 +489,13 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
         previous = [r["successes"] for r in _records(_ledger(cfg, spec.tier))
                     if r.get("strategy") == spec.strategy and is_valid_dev(r) and r.get("task") == spec.task]
         if not previous or rec.successes > max(previous):
-            rec.note = (rec.note + "; " if rec.note else "") + "tagged " + guard.tag_best(cfg.repo, spec.strategy, sha)
+            try:
+                tagged = "tagged " + guard.tag_best(cfg.repo, spec.strategy, sha)
+            except Exception as error:  # the ledger line matters more than the tag
+                tagged = f"best tag failed: {error!r}"
+            rec.note = (rec.note + "; " if rec.note else "") + tagged
     guard.append_ledger(cfg.repo, _ledger(cfg, spec.tier), json.dumps(asdict(rec), ensure_ascii=False))
+    active.unlink(missing_ok=True)
     return rec
 
 
@@ -496,6 +528,31 @@ def config_from_env(repo: Path) -> HarnessConfig:
                          server_port=int(get("server_port", 5899)))
 
 
+def too_late(repo: Path, spec: RunSpec, now: datetime | None = None) -> str | None:
+    """Why a run must not start: its estimated end (rows x sec_per_episode x 1.2 + 2 min, x1.5 for S3) is past the
+    strategy deadline or the freeze in ``runs/conductor_state.json``. None when it fits or no conductor runs."""
+    from harness.conductor import run_minutes, sec_ep_for
+    state_path, report_path = repo / "runs" / "conductor_state.json", repo / "runs" / "onsite" / "report.json"
+    if not state_path.is_file():
+        return None
+    try:
+        state = json.loads(state_path.read_text())
+        sec_ep = float(state.get("sec_per_episode") or (json.loads(report_path.read_text()).get(
+            "sec_per_episode", 120) if report_path.is_file() else 120.0))
+        limits = [datetime.fromisoformat(state[k]) for k in ("deadline_at", "freeze_at") if state.get(k)]
+    except (ValueError, TypeError, OSError):
+        return None
+    now = now or now_kst()
+    if state.get("strategy") not in (None, spec.strategy) or not limits or \
+            any(limit.date() != now.date() for limit in limits):  # another day's (rehearsal) state
+        return None
+    from datetime import timedelta
+    end = now + timedelta(minutes=run_minutes(planned_rows(spec.tier, spec.path, spec.slices),
+                                                             sec_ep_for(spec.strategy, sec_ep)))
+    limit = min(limits)
+    return f"estimated end {end:%H:%M} is after {limit:%H:%M}" if end > limit else None
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--strategy", required=True)
@@ -510,6 +567,13 @@ def main(argv: list[str] | None = None) -> int:
         spec = load_spec(args.repo, args.strategy, args.tier, task=args.task)
     except (ValueError, OSError, KeyError) as error:
         p.error(str(error))
+    if args.tier not in HIDDEN_TIERS:
+        late = too_late(args.repo, spec)
+        if late:
+            print(f"[harness.run] not started: {late}. Write HANDOFF.md instead (AGENTS.md 8).", flush=True)
+            return 3
+    signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    signal.signal(signal.SIGHUP, lambda *_: STOP.set())  # its terminal (the agent's session) went away
     rec = run_cell(spec, config_from_env(args.repo))
     hidden = rec.tier in HIDDEN_TIERS
     print(json.dumps({k: getattr(rec, k) for k in ("run_id", "status", "planned", "completed", "successes", "note")}

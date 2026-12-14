@@ -1,0 +1,17 @@
+# Final evaluation (a person runs it after the freeze, on the chosen best/<id> commit):
+#   uv run python -m harness.queue queue_final.toml --deadline 15:05 --i-am-human
+# Items run in order; one that would end after the deadline is skipped (S3 counted x1.5).
+deadline = "15:05"
+sec_per_episode = 120          # runs/onsite/report.json (or the first dev's measured value)
+
+[[run]]                        # the final policy first
+strategy = "s3-astra-recovery"
+tier = "holdout"
+
+[[run]]                        # same commit, fewer features: the contribution table
+strategy = "s1-skills"
+tier = "holdout"
+
+[[run]]                        # official Astra pilot on the same 20 rows, if time is left
+strategy = "s6-official-astra-diag"
+tier = "holdout"

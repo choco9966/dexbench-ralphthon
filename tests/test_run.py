@@ -288,3 +288,76 @@ def test_best_tag_first_valid_dev_then_only_on_improvement(cfg, monkeypatch):
     second = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "dev"), cfg)  # same 5 -> no move
     assert git(cfg.repo, "rev-parse", "best/s0-smoke") == first.git_sha
     assert "tagged" not in second.note
+
+
+def test_stop_signal_kills_the_run_keeps_a_record_and_clears_the_marker(cfg, monkeypatch):
+    import threading
+    monkeypatch.setenv("FAKE_SLEEP", "30")
+    seen = {}
+
+    def stop_soon():
+        import time
+        for _ in range(100):
+            if (cfg.runs_dir / R.ACTIVE).is_file():
+                seen["marker"] = json.loads((cfg.runs_dir / R.ACTIVE).read_text())
+                break
+            time.sleep(0.05)
+        R.STOP.set()
+    threading.Thread(target=stop_soon).start()
+    try:
+        rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
+    finally:
+        R.STOP.clear()
+    assert rec.status == "timeout" and "stopped by the conductor" in rec.note and rec.attempts == 1
+    assert seen["marker"]["strategy"] == "s0-smoke" and not (cfg.runs_dir / R.ACTIVE).exists()
+
+
+def test_too_late_uses_the_conductor_deadline_and_s3_rate(cfg):
+    from datetime import datetime
+    from harness.clock import KST
+    (cfg.repo / "runs/onsite").mkdir(parents=True, exist_ok=True)
+    (cfg.repo / "runs/onsite/report.json").write_text('{"sec_per_episode": 120}')
+    (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
+        {"strategy": "s0-smoke", "deadline_at": "2026-12-15T12:00:00+09:00", "freeze_at": "2026-12-15T14:00:00+09:00"}))
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")            # 2 rows: 2*120*1.2 s + 2 min = 6.8 min
+    assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 50, tzinfo=KST)) is None
+    assert "12:00" in R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 55, tzinfo=KST))
+    other = R.RunSpec("s1-skills", "l2", "train", "smoke", "server", "p:C", None, {}, 10)
+    assert R.too_late(cfg.repo, other, datetime(2026, 12, 15, 11, 59, tzinfo=KST)) is None  # not the current one
+
+
+def test_a_failed_best_tag_still_writes_the_ledger_line(cfg, monkeypatch):
+    from tests.conftest import FIXTURES
+    monkeypatch.setenv("FAKE_FIXTURE", str(FIXTURES / "arena_dev10"))
+    monkeypatch.setattr(R.guard, "tag_best", lambda *a: (_ for _ in ()).throw(RuntimeError("tag")))
+    rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "dev"), cfg)
+    assert "best tag failed" in rec.note
+    assert rec.run_id in (cfg.repo / "results/dev.jsonl").read_text()
+
+
+def test_strategy_toml_can_override_the_rows_of_a_tier(cfg):
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text(
+        'path = "server"\npolicy = "p:C"\n[slices]\nsmoke = { plate_a = [10, 11] }\ndev = { plate_a = [10, 16], plate_b = [10, 14] }\n')
+    smoke = R.load_spec(cfg.repo, "s0-smoke", "smoke", task="h1")
+    argv = R.build_argv(smoke, cfg, "RID", "sha1")
+    assert json.loads(argv[argv.index("--slices") + 1]) == {"plate_a": [10, 11]}
+    dev = R.load_spec(cfg.repo, "s0-smoke", "dev", task="h1")
+    assert R.planned_rows("dev", dev.path, dev.slices) == 10 and dev.timeout_s == 10 * 300 + 600
+    hold = R.load_spec(cfg.repo, "s0-smoke", "holdout", task="h1")
+    assert hold.slices is None and R.spec_slices(hold) == R.SLICES["holdout"]
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "server"\npolicy = "p:C"\n[slices]\nsmoke = { a = [3, 1] }\n')
+    with pytest.raises(ValueError):
+        R.load_spec(cfg.repo, "s0-smoke", "smoke")
+
+
+def test_too_late_ignores_another_days_state_and_prefers_the_state_sec_ep(cfg):
+    from datetime import datetime
+    from harness.clock import KST
+    (cfg.repo / "runs").mkdir(exist_ok=True)
+    (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
+        {"strategy": "s0-smoke", "deadline_at": "2026-12-14T12:00:00+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}))
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
+    assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 59, tzinfo=KST)) is None
+    (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
+        {"strategy": "s0-smoke", "sec_per_episode": 600, "deadline_at": "2026-12-15T12:00:00+09:00"}))
+    assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 40, tzinfo=KST))  # 2*600*1.2 s + 2 min = 26 min

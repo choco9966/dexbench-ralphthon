@@ -15,6 +15,8 @@ from math import comb
 from pathlib import Path
 from typing import Callable
 
+from harness.clock import now_kst
+from harness.conductor import sec_ep_for
 from harness.run import HIDDEN_TIERS, RunRecord, config_from_env, load_spec, planned_rows, run_cell
 
 MARGIN = 1.2
@@ -70,16 +72,16 @@ def _skipped(item: Item, note: str) -> RunRecord:
 
 
 def run_queue(items: list[Item], deadline: datetime, sec_per_episode: float,
-              runner: Callable[[Item], RunRecord], now: Callable[[], datetime] = datetime.now,
+              runner: Callable[[Item], RunRecord], now: Callable[[], datetime] = now_kst,
               planned: Callable[[Item], int] | None = None) -> list[RunRecord]:
     out = []
     for item in items:
-        rows = planned(item) if planned else 10
-        need = estimate_s(rows, sec_per_episode)
-        if now() + timedelta(seconds=need) > deadline:
-            out.append(_skipped(item, f"skipped: deadline (needs {need / 60:.1f} min)"))
-            continue
         try:
+            rows = planned(item) if planned else 10
+            need = estimate_s(rows, sec_ep_for(item.strategy, sec_per_episode))
+            if now() + timedelta(seconds=need) > deadline:
+                out.append(_skipped(item, f"skipped: deadline (needs {need / 60:.1f} min)"))
+                continue
             out.append(runner(item))
         except Exception as error:  # one broken item must not stop the queue
             out.append(_skipped(item, f"error: {error!r}"))
@@ -99,7 +101,13 @@ def summary_markdown(records: list[RunRecord]) -> str:
 def _read(path: Path) -> list[RunRecord]:
     if not path.is_file():
         return []
-    return [RunRecord(**json.loads(line)) for line in path.read_text().splitlines() if line.strip()]
+    out = []
+    for line in path.read_text().splitlines():
+        try:
+            out.append(RunRecord(**json.loads(line)))
+        except (ValueError, TypeError):  # a torn last line after a kill
+            continue
+    return out
 
 
 def write_summary(repo: Path) -> None:
@@ -125,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     q = load_queue(args.queue)
     if any(i.tier in HIDDEN_TIERS for i in q.items) and not args.i_am_human:
         p.error("the queue has holdout/full items: for the final evaluation by a person (--i-am-human)")
-    deadline = _deadline(args.deadline or q.deadline or "23:59", datetime.now())
+    deadline = _deadline(args.deadline or q.deadline or "23:59", now_kst())
     cfg = config_from_env(args.repo)
 
     def runner(item: Item) -> RunRecord:
@@ -134,7 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         return rec
 
     def rows(item: Item) -> int:
-        return planned_rows(item.tier, load_spec(args.repo, item.strategy, item.tier, task=item.task).path)
+        spec = load_spec(args.repo, item.strategy, item.tier, task=item.task)
+        return planned_rows(item.tier, spec.path, spec.slices)
 
     records = run_queue(q.items, deadline, q.sec_per_episode, runner, planned=rows)
     write_summary(args.repo)

@@ -62,3 +62,25 @@ def test_write_summary_from_ledger(tmp_path):
     (tmp_path / "results/dev.jsonl").write_text(json.dumps(_rec("s1", "dev", 10, 10, 6).__dict__) + "\n")
     Q.write_summary(tmp_path)
     assert "6/10" in (tmp_path / "results/SUMMARY.md").read_text()
+
+
+def test_s3_takes_longer_a_bad_item_does_not_stop_the_queue_and_torn_lines_are_skipped(tmp_path):
+    t = datetime(2026, 12, 15, 14, 15)
+    ran = []
+
+    def planned(item):
+        if item.strategy == "gone":
+            raise FileNotFoundError("strategies/gone/strategy.toml")
+        return 20
+
+    items = [Q.Item("gone", "holdout"), Q.Item("s3-astra-recovery", "holdout"), Q.Item("s1-skills", "holdout")]
+    # 20 rows * 120 s * 1.2 + 2 min = 50 min (S1) but 74 min with S3's x1.5
+    out = Q.run_queue(items, deadline=datetime(2026, 12, 15, 15, 5), sec_per_episode=120,
+                      runner=lambda i: ran.append(i.strategy) or _rec(i.strategy, i.tier, 20, 20, 1),
+                      now=lambda: t, planned=planned)
+    assert ran == ["s1-skills"] and "error" in out[0].note and "deadline" in out[1].note
+    (tmp_path / "results").mkdir()
+    good = json.dumps(_rec("s1-skills", "dev", 10, 10, 3).__dict__)
+    (tmp_path / "results/dev.jsonl").write_text(good + "\n" + good[:40] + "\n")
+    Q.write_summary(tmp_path)
+    assert "s1-skills" in (tmp_path / "results/SUMMARY.md").read_text()

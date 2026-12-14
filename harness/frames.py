@@ -18,11 +18,14 @@ def ffmpeg_bin() -> str:
 
 
 def _duration(mp4: Path) -> float | None:
-    proc = subprocess.run([ffmpeg_bin(), "-i", str(mp4)], capture_output=True, text=True)
+    try:
+        proc = subprocess.run([ffmpeg_bin(), "-nostdin", "-i", str(mp4)], capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return None
     for line in proc.stderr.splitlines():
         if "Duration:" in line:
-            h, m, s = line.split("Duration:")[1].split(",")[0].strip().split(":")
-            try:
+            try:  # "Duration: N/A" for a video cut short
+                h, m, s = line.split("Duration:")[1].split(",")[0].strip().split(":")
                 return int(h) * 3600 + int(m) * 60 + float(s)
             except ValueError:
                 return None
@@ -39,10 +42,13 @@ def key_frames(mp4: Path, out_dir: Path, n: int = 4) -> list[Path]:
     for i in range(n):
         t = min(duration * i / max(n - 1, 1), max(duration - 0.3, 0))
         path = out_dir / f"{mp4.stem}_{i}.png"
-        proc = subprocess.run([ffmpeg_bin(), "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i", str(mp4),
-                               "-frames:v", "1", "-vf",
-                               f"scale='min({MAX_W},iw)':'min({MAX_H},ih)':force_original_aspect_ratio=decrease",
-                               str(path)], capture_output=True)
+        try:
+            proc = subprocess.run([ffmpeg_bin(), "-nostdin", "-loglevel", "error", "-y", "-ss", f"{t:.3f}", "-i",
+                                   str(mp4), "-frames:v", "1", "-vf",
+                                   f"scale='min({MAX_W},iw)':'min({MAX_H},ih)':force_original_aspect_ratio=decrease",
+                                   str(path)], capture_output=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            continue
         if proc.returncode == 0 and path.is_file():
             out.append(path)
     return out

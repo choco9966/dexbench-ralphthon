@@ -93,11 +93,11 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 현재 브랜치·전략 ID, `runs/conductor_state.json`(지금 마감·동결 시각), `runs/onsite/report.json`(`sec_per_episode`, `policy_path`), `results/dev.jsonl` 꼬리, 이전 전략 HANDOFF.md, `best/*` 태그, 최근 `runs/<run_id>/failures.md`.
 
 ### 4. 정책 인터페이스와 단계 기록
-출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다.
+정책은 `strategies/<id>/strategy.toml`의 `policy`(`모듈:클래스`, l2 기본 `policy.main:Policy`)가 가리키는 키트 `dexbench_policy_server.ServedPolicy` 하위 클래스다: `load(checkpoint, options)`, `info()`, `predict(images, state, prompt)`, 그리고 선택적으로 `reset()`(경로 A에서만 에피소드 시작마다 불림; 경로 B는 새 에피소드를 관측으로 감지). 예: `policy/s0.py`의 `HoldPose16`. 경로 A·B 모두 같은 클래스를 쓴다(A는 `policy/inproc.py`가 벤치 프로세스 안에서 부름). 출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다.
 정책은 환경변수 `DEXBENCH_TRACE_PATH`가 가리키는 파일에 한 줄 JSON을 덧붙인다: `{"episode": N, "stage": S, "event": "enter"|"ok"|"fail", "failure_type": F|null, "t": 시뮬레이션 초}`. `N`은 이 실행에서 정책이 시작한 에피소드 순번(0부터, 경로 A는 `reset()`마다, 경로 B는 새 에피소드를 감지할 때마다 +1)이고, 하네스는 N번째 에피소드를 실행 순서상 N번째 결과 행에 붙인다. `episode`가 없는 줄은 버려진다. `S` ∈ APPROACH, GRASP, LIFT_VERIFY, EXTRACT, TRANSFER, LOWER, SETTLE. `F` ∈ approach_miss, grasp_miss, grasp_slip, lift_fail, extract_collision, transfer_drop, place_off_conveyor, place_tilt, timeout, unknown. 하네스는 이것으로 `failures.md`와 전환 판단을 만든다. 설정 플래그는 환경변수 `DEXBENCH_STRATEGY_FLAGS`(JSON)로 읽는다. `strategy.toml`은 conductor가 시작할 때 `start/<id>` 태그로 고정하므로 고쳐도 실행에 반영되지 않는다.
 
 ### 5. 실험 루프
-최근 결과 확인 → 가장 먼저 실패한 단계의 원인 하나 선택 → 가설과 예상 효과를 EXPERIMENTS.md에 기록 → 최소 변경 → `uv run pytest` → smoke → `runs/<run_id>/frames/*.png` 확인(이미지 보기 도구가 안 되면 failures.md만) → 시간이 되면 dev → 같은 행에서 best와 비교 → 유지/되돌림 → 종료 조건 확인. 한 후보에 독립 가설 여러 개를 섞지 않는다. 평가는 `uv run python -m harness.run --strategy <현재 ID> --tier smoke|dev`로만 하고 동시에 두 개를 돌리지 않는다.
+최근 결과 확인 → 가장 먼저 실패한 단계의 원인 하나 선택 → 가설과 예상 효과를 EXPERIMENTS.md에 기록 → 최소 변경 → `uv run pytest` → smoke → `runs/<run_id>/frames/*.png` 확인(이미지 보기 도구가 안 되면 failures.md만) → 시간이 되면 dev → 같은 행에서 best와 비교 → 유지/되돌림 → 종료 조건 확인. 한 후보에 독립 가설 여러 개를 섞지 않는다. 평가는 `uv run python -m harness.run --strategy <현재 ID> --tier smoke|dev`로만 하고 동시에 두 개를 돌리지 않는다. 한 번 실행에 smoke는 수 분, dev는 수십 분 걸린다(1분마다 진행 줄을 찍는다). 셸 명령 시간 제한을 예상 시간보다 길게(dev는 60분) 주고 끝날 때까지 기다린다. 도중에 끊거나 같은 실행을 다시 띄우지 않는다. 종료 코드 3은 마감 전에 끝나지 않는다는 거절이므로 인계한다.
 
 ### 6. 결과 해석·횟수
 `harness.run` 호출은 크래시·infra_fail까지 모두 장부에 한 줄씩 남고 실행 상한에 센다. smoke 결과만으로 best를 바꾸지 않는다. planned=10, completed=10인 dev만 비교한다. smoke 상한을 다 쓰면 dev만 남는다. dev 상한에 닿으면 전략이 끝난다.
@@ -106,7 +106,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 `harness.run`이 실행 직전 허용 경로를 자동 커밋(`run <run_id>`)하므로 너는 커밋하지 않는다. 이 전략의 첫 유효 dev는 항상, 그 뒤로는 이 전략의 기존 최고를 넘을 때 하네스가 `best/<strategy>` 태그를 단다(이전 태그는 `best/<strategy>@n`으로 남는다). 시작 기준 B보다 나은지는 conductor가 따로 본다. 태그를 지우거나 옮기지 않는다. 후보가 best보다 나쁘면 `git checkout best/<strategy> -- policy/`(best가 없으면 시작 ref)로 되돌리고 다음 가설로 간다. 동률이면 더 단순한 쪽을 유지한다.
 
 ### 8. 시간
-시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분. 이것이 전략 마감이나 동결 시각 중 이른 쪽을 넘으면 시작하지 않고 인계한다. 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.
+시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분. 이것이 전략 마감이나 동결 시각 중 이른 쪽을 넘으면 시작하지 않고 인계한다. `harness.run`도 이 경우 실행을 거절한다(종료 코드 3). 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.
 
 ### 9. Astra
 호출은 `harness/astra.py`의 `call_astra`로만(장부 예약 포함). 직접 API 호출 금지. 정상 진행 중에는 부르지 않는다. 실패한 응답을 반복 재호출하지 않는다. 응답은 네가 policy/에 정의한 허용 스킬·인자 범위 안에서만 실행한다. 정산+예약이 $40을 넘으면 비필수 호출을 멈춘다.

@@ -6,7 +6,6 @@ import argparse
 import json
 import shlex
 import subprocess
-from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
@@ -15,6 +14,7 @@ from PIL import Image
 
 from harness.astra import call_astra
 from harness.budget import Ledger
+from harness.clock import now_kst
 from harness.run import ASTRA_LEDGER, HarnessConfig, RunRecord, config_from_env, load_spec, run_cell
 
 STARTUP_S = 120  # what harness.queue.estimate_s adds per run; taken off the smoke's wall time
@@ -88,7 +88,7 @@ def check(cfg: HarnessConfig, gates: list[str], run: Runner | None = None, sh=_s
     report["policy_path"] = ("A" if g.get("G3", {}).get("pass") else "B" if g.get("G2", {}).get("pass")
                              else "UNKNOWN")
     report["astra_ok"] = bool(g.get("G5", {}).get("pass"))
-    report["written"] = datetime.now().isoformat(timespec="seconds")
+    report["written"] = now_kst().isoformat(timespec="seconds")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
     return report
