@@ -734,3 +734,45 @@ def test_l2_env_claim_needs_an_infra_fail_row_in_the_ledger():
     ok, why = C.entry_check("s3-astra-recovery", [grasped, lost], claim, DAY, freeze, 60, True)
     assert not ok and "l2 environment" in why
     assert C.entry_check("s5-h1-planb", [grasped, lost], claim, DAY, freeze, 60, True)[0]
+
+
+def test_exec_driver_reports_a_codex_usage_limit_not_blocked(tmp_path):
+    """A rehearsal hit the Codex usage limit; the exec driver said 'blocked' and the conductor burned S1, S2, S5
+    in three minutes. The limit must read as usage_limited (the conductor HALTs and a restart resumes)."""
+    class P:
+        def __init__(self, argv, **kw):
+            pass
+
+        def poll(self):
+            return 1
+
+    d = C.ExecResumeDriver(tmp_path, "m", popen=P)
+    d.start("s1-skills", "goal")
+    (tmp_path / "runs/codex_s1-skills_0.log").write_text(
+        "session id: 0199a7a0-1111-2222-3333-444455556666\nERROR: You’ve hit your usage limit. Upgrade to Pro "
+        "... or try again at 4:17 PM.\n")
+    assert d.status() == "usage_limited"
+    assert C.decide(C.Ctx(now=DAY, strategy="s1-skills", goal_status="usage_limited", records=[], B=None, target=4,
+                          box_end=DAY + timedelta(hours=1), freeze_at=DAY + timedelta(hours=3),
+                          hard_stop=DAY + timedelta(hours=4), astra_committed_usd=0, idle_min=0,
+                          evaluating=False)).kind == "HALT"
+
+
+def test_tmux_driver_reads_a_usage_limit_off_the_screen(monkeypatch, tmp_path):
+    """Whether the TUI marks the goal row on a usage limit is unverified, so the screen decides too."""
+    monkeypatch.setenv("CONDUCTOR_TUI_WAIT_S", "0")
+    screen = [""]
+
+    class Store:
+        def latest_since(self, ms):
+            return ("thread-1", "active")
+
+    def run(argv, **kw):
+        out = screen[0] if "capture-pane" in argv else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    d = C.TmuxGoalDriver(tmp_path, "m", store=Store(), run=run, log=lambda m: None)
+    d.start("s1-skills", "goal")
+    assert d.status() == "active"
+    screen[0] = "■ You’ve hit your usage limit. Upgrade to Pro ... try again at 4:17 PM."
+    assert d.status() == "usage_limited"

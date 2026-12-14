@@ -43,6 +43,9 @@ HARD_STOP = (14, 30)
 LATEST_FREEZE = (14, 0)
 L2_STRATEGIES = ("s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception")
 OUTCOMES = ("TARGET_MET", "EXHAUSTED", "STALLED", "TIME_LIMIT", "BUDGET_LIMIT", "USAGE_LIMIT", "BLOCKED", "SKIPPED")
+USAGE_LIMIT = "You\u2019ve hit your usage limit"
+"""What Codex prints when the account's usage limit is reached (codex-cli 0.162.0, exec and TUI). Escaped here so
+an agent that prints this file does not trip the check."""
 FORBIDDEN = ("완벽하게 해결할 때까지", "모든 가능성", "될 때까지 계속", "가능한 모든 방법", "충분히 개선되면", "적절한 수준")
 
 
@@ -357,7 +360,11 @@ class TmuxGoalDriver:
         found = self.store.latest_since(self.started_ms)
         if found:
             self.thread = found[0]
+            if found[1] in ("active", "paused") and USAGE_LIMIT in self._capture():
+                return "usage_limited"  # unverified whether the TUI marks the goal row itself
             return found[1]
+        if USAGE_LIMIT in self._capture():
+            return "usage_limited"
         waited = time.time() * 1000 - self.started_ms
         if not self.retyped and waited > float(os.environ.get("CONDUCTOR_GOAL_WAIT_S", "180")) * 1000:
             self.retyped = True
@@ -381,11 +388,14 @@ class TmuxGoalDriver:
         if self.session:
             self._tmux("kill-session", "-t", self.session)
 
+    def _capture(self) -> str:
+        done = self.run([*shlex.split(self.tmux), "capture-pane", "-p", "-t", self.session or ""],
+                        check=False, capture_output=True, text=True)
+        return getattr(done, "stdout", None) or ""
+
     def screen(self) -> str:
         """The session's visible screen, for a site check that failed."""
-        done = subprocess.run([*shlex.split(self.tmux), "capture-pane", "-p", "-t", self.session or ""],
-                              capture_output=True, text=True)
-        return done.stdout
+        return self._capture()
 
 
 class ExecResumeDriver:
@@ -433,6 +443,9 @@ class ExecResumeDriver:
         handoff = self.repo / "strategies" / self.strategy / "HANDOFF.md"
         if handoff.is_file() and handoff.stat().st_mtime >= self.started:
             return "complete"
+        if self.log_path and self.log_path.is_file() and \
+                USAGE_LIMIT in self.log_path.read_text(errors="replace"):
+            return "usage_limited"  # not "blocked": that would hand the next strategy to the same exhausted account
         if self.resumes >= 1 and not self.pending:
             return "blocked"
         self.resumes += 1
