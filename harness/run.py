@@ -80,11 +80,12 @@ class RunSpec:
     cell: str
     tier: str
     path: Literal["server", "inproc", "registered"]
-    policy: str | None                 # server: kit --policy module:Class; inproc: client class path
+    policy: str | None                 # module:Class of a kit ServedPolicy (both paths)
     registered_model: str | None
     flags: Mapping[str, Any]
     timeout_s: int
     cost_budget_usd: float | None = None
+    slices: Mapping[str, list[int]] | None = None   # this tier's rows when strategy.toml overrides SLICES (h1)
 
 
 @dataclass
@@ -130,18 +131,30 @@ def load_spec(repo: Path, strategy: str, tier: str, task: str = "l2", cell: str 
             raise ValueError("a registered pilot model replays the holdout rows: run it only as holdout/full")
         if conf.get("cost_budget_usd") is None:
             raise ValueError("a registered Astra model needs cost_budget_usd in its strategy.toml")
-    rows = planned_rows(tier, path)
+    override = conf.get("slices", {}).get(tier)
+    if override is not None and (not isinstance(override, dict) or not all(
+            isinstance(v, list) and len(v) == 2 and 0 <= v[0] < v[1] for v in override.values())):
+        raise ValueError(f"slices.{tier} in strategy.toml must map Run names to [start, stop)")
+    rows = planned_rows(tier, path, override)
     default_timeout = int(conf["timeout_min"] * 60) if "timeout_min" in conf else rows * 300 + 600
     return RunSpec(strategy=strategy, task=task, cell=cell, tier=tier, path=path, policy=conf.get("policy"),
                    registered_model=conf.get("registered_model"), flags=dict(conf.get("flags", {})),
-                   timeout_s=timeout_s or default_timeout, cost_budget_usd=conf.get("cost_budget_usd"))
+                   timeout_s=timeout_s or default_timeout, cost_budget_usd=conf.get("cost_budget_usd"),
+                   slices=override)
 
 
-def planned_rows(tier: str, path: str) -> int:
+def planned_rows(tier: str, path: str, override: Mapping[str, list[int]] | None = None) -> int:
     if path == "registered":
         return PILOT_ROWS
-    slices = SLICES[tier]
+    slices = override if override is not None else SLICES[tier]
     return FULL_ROWS if slices is None else sum(b - a for a, b in slices.values())
+
+
+def spec_slices(spec: RunSpec) -> Mapping[str, list[int]] | None:
+    """The rows a run asks for: None for a registered model or the full tier."""
+    if spec.path == "registered":
+        return None
+    return dict(spec.slices) if spec.slices is not None else SLICES[spec.tier]
 
 
 def model_key(spec: RunSpec) -> str:
@@ -191,8 +204,8 @@ def build_argv(spec: RunSpec, cfg: HarnessConfig, run_id: str, git_sha: str, att
     if spec.path == "registered":
         bench += ["--set", f"cost_budget_usd={spec.cost_budget_usd}",
                   "--set", f"cost_ledger_path={out_c}/astra_cost_ledger.jsonl"]
-    elif SLICES[spec.tier] is not None:
-        bench += ["--slices", json.dumps(SLICES[spec.tier])]
+    elif spec_slices(spec) is not None:
+        bench += ["--slices", json.dumps(spec_slices(spec))]
     bench += ["--checkpoint", git_sha, "--output", out_c, "--", "--viz", "none"]
     if spec.path == "inproc":  # prepend our code to the container's own PYTHONPATH
         code = f"{cfg.container_out_root}/code/{git_sha}"
@@ -249,9 +262,9 @@ def read_trace(path: Path) -> dict[int, dict]:
 
 
 def _with_unrun(rows: list[dict], spec: RunSpec) -> list[dict]:
-    slices = None if spec.path == "registered" else SLICES[spec.tier]
+    slices = spec_slices(spec)
     if slices is None:
-        missing = planned_rows(spec.tier, spec.path) - len(rows)
+        missing = planned_rows(spec.tier, spec.path, spec.slices) - len(rows)
         return rows + [{"run": None, "index": None, "success": None}] * max(0, missing)
     out = []
     for run, (a, b) in slices.items():
@@ -426,7 +439,7 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
             _prepare_code(cfg, sha)
         stop = threading.Event()
         threading.Thread(target=_progress, args=(stop, run_id, cfg.progress_every_s, t0), daemon=True).start()
-        order = list(SLICES[spec.tier] or {}) if spec.path != "registered" else None
+        order = list(spec_slices(spec) or {}) if spec.path != "registered" else None
         done: list[dict] = []
         try:
             while attempts < 2:
@@ -532,7 +545,7 @@ def too_late(repo: Path, spec: RunSpec, now: datetime | None = None) -> str | No
     if state.get("strategy") not in (None, spec.strategy) or not limits:
         return None
     from datetime import timedelta
-    end = (now or now_kst()) + timedelta(minutes=run_minutes(planned_rows(spec.tier, spec.path),
+    end = (now or now_kst()) + timedelta(minutes=run_minutes(planned_rows(spec.tier, spec.path, spec.slices),
                                                              sec_ep_for(spec.strategy, sec_ep)))
     limit = min(limits)
     return f"estimated end {end:%H:%M} is after {limit:%H:%M}" if end > limit else None

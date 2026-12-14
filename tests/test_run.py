@@ -333,3 +333,18 @@ def test_a_failed_best_tag_still_writes_the_ledger_line(cfg, monkeypatch):
     rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "dev"), cfg)
     assert "best tag failed" in rec.note
     assert rec.run_id in (cfg.repo / "results/dev.jsonl").read_text()
+
+
+def test_strategy_toml_can_override_the_rows_of_a_tier(cfg):
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text(
+        'path = "server"\npolicy = "p:C"\n[slices]\nsmoke = { plate_a = [10, 11] }\ndev = { plate_a = [10, 16], plate_b = [10, 14] }\n')
+    smoke = R.load_spec(cfg.repo, "s0-smoke", "smoke", task="h1")
+    argv = R.build_argv(smoke, cfg, "RID", "sha1")
+    assert json.loads(argv[argv.index("--slices") + 1]) == {"plate_a": [10, 11]}
+    dev = R.load_spec(cfg.repo, "s0-smoke", "dev", task="h1")
+    assert R.planned_rows("dev", dev.path, dev.slices) == 10 and dev.timeout_s == 10 * 300 + 600
+    hold = R.load_spec(cfg.repo, "s0-smoke", "holdout", task="h1")
+    assert hold.slices is None and R.spec_slices(hold) == R.SLICES["holdout"]
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "server"\npolicy = "p:C"\n[slices]\nsmoke = { a = [3, 1] }\n')
+    with pytest.raises(ValueError):
+        R.load_spec(cfg.repo, "s0-smoke", "smoke")

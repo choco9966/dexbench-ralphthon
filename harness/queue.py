@@ -142,7 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         return rec
 
     def rows(item: Item) -> int:
-        return planned_rows(item.tier, load_spec(args.repo, item.strategy, item.tier, task=item.task).path)
+        spec = load_spec(args.repo, item.strategy, item.tier, task=item.task)
+        return planned_rows(item.tier, spec.path, spec.slices)
 
     records = run_queue(q.items, deadline, q.sec_per_episode, runner, planned=rows)
     write_summary(args.repo)
