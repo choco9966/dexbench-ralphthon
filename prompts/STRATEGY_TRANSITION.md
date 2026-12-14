@@ -6,7 +6,7 @@
 - **유효 dev**: tier=dev, planned=10, completed=10.
 - **B**: 시작 기준. S2=`best/s1-skills`의 dev 성공 수, S3=`best/s1-skills`·`best/s2-verifier` 중 큰 것, S4=전체 l2 best. 기록이 없으면 B=0, baseline_ref=시작 커밋.
 - **target**: S1 4, S2 `min(10,max(3,B+1,min(8,B+2)))`, S3 `min(10,max(4,B+1,min(9,B+2)))`, S4 `min(10,B+2)`, S5 3. (S1을 낮게 두어 빨리 S2·S3로 넘긴다; S2·S3는 B가 낮아도 바닥값이 있다.) B=10이면 S2–S4는 보내지 않고 SKIPPED.
-- **sec_ep**: `runs/onsite/report.json`의 `sec_per_episode`. Astra를 켠 전략(S3·S4, 그리고 최종 정책이 S3일 때의 freeze_at)은 `sec_ep × 1.5`, h1(S5)은 × 2.2(제한 55 s / 25 s). smoke 시간 = 2·sec_ep·1.2+2분, dev 시간 = 10·sec_ep·1.2+2분.
+- **sec_ep**: `runs/onsite/report.json`의 `sec_per_episode`. Astra를 켠 전략(S3·S4, 그리고 최종 정책이 S3·S4일 때의 freeze_at)은 `sec_ep × 1.5`, h1(S5)은 × 2.2(제한 55 s / 25 s). smoke 시간 = 2·sec_ep·1.2+2분, dev 시간 = 10·sec_ep·1.2+2분.
 - **상한** (smoke/dev): S1 5/2, S2 3/2, S3 5/3, S4 2/2, S5 2/1.
 - **시각**: 모두 Asia/Seoul(호스트 TZ와 무관). final_eval_end 15:05. final_rows = 20(holdout), full 60이 들어가면 80. freeze_at = min(14:00, 15:05 − final_rows·sec_ep·1.2 − 10분). hard_stop = 14:30.
 
@@ -20,7 +20,7 @@
 
 ## P1 목표 상태
 TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDriver는 "프로세스 종료 + HANDOFF.md 존재 → complete, 종료했는데 HANDOFF 없음 → 재개 3회 후 blocked". 두 드라이버 모두 Codex 사용량 한도 문구를 보면 usage_limited → HALT.
-- complete → HANDOFF.md의 `outcome` 읽기(P7). 어떤 HANDOFF든 `blocker: l2_env`이고 장부에 S1–S4의 infra_fail 행이 1개 이상이면 남은 l2 전략(S2–S4)은 P6에서 SKIPPED, S5 검토(장부 근거 없는 주장은 무시). 아니면 다음 전략.
+- complete → HANDOFF.md의 `outcome` 읽기(P7). 어떤 HANDOFF든 `blocker: l2_env`이고 장부에 S1–S4의 마지막 ok 실행 뒤 infra_fail 행이 1개 이상이면 남은 l2 전략(S2–S4)은 P6에서 SKIPPED, S5 검토(장부 근거 없는 주장은 무시). 아니면 다음 전략.
 - blocked → complete+BLOCKED와 같게 처리.
 - usage_limited → 새 목표를 만들지 않고 정지, `runs/ALERT` 기록(사람 필요).
 - budget_limited → 다음 전략.
@@ -49,7 +49,7 @@ TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDri
 - S3: S1 또는 S2 기록에 벤치 LIFTED 이상(옛 행은 trace GRASP 통과)이 있음, Astra 관문 G5 통과.
 - S4: 최신 유효 dev에서 approach_miss+grasp_miss+place_off_conveyor ≥ 3이고 이 묶음이 가장 많은 실패(정책 자기 보고 기준. 정책이 실패 유형을 남기지 않으면 S4는 건너뛴다).
 - 상속: S2–S4는 앞 전략의 `best/*`(유효 dev 최고)에서 시작한다. 유효 dev가 하나도 없으면 앞 전략의 가장 최근 ok 실행 커밋에서 시작한다(S0만 있는 main으로 돌아가지 않는다).
-- S5: infra_fail로 못 돈 l2 행이 서로 다른 행으로 2개 이상(tier 무관), 또는 어떤 전략의 HANDOFF가 `blocker: l2_env`이고 infra_fail 행이 1개 이상. 목표를 보내기 전에 conductor가 h1 사전 점검(`run_benchmark_cell.py --task h1 --prepare_only`)을 하고, 실패하면 SKIPPED + `runs/ALERT`. (h1 smoke 1행은 S5 에이전트의 첫 smoke가 맡는다.)
+- S5: S1–S4의 마지막 ok 실행 뒤 infra_fail로 못 돈 l2 행이 서로 다른 행으로 2개 이상(tier 무관), 또는 어떤 전략의 HANDOFF가 `blocker: l2_env`이고 infra_fail 행이 1개 이상. 목표를 보내기 전에 conductor가 h1 사전 점검(`run_benchmark_cell.py --task h1 --prepare_only`)을 하고, 실패하면 SKIPPED + `runs/ALERT`. (h1 smoke 1행은 S5 에이전트의 첫 smoke가 맡는다.)
 - S6: /goal 전략이 아니다. 공식 Astra 등록 모델은 pilot 20행(= 우리 holdout 행)만 돌 수 있어 Codex가 보면 안 된다. 최종 평가 단계에서 사람이 `harness.queue`(holdout, `--i-am-human`)로 시간 상자 안에서만 돌리고, 끝난 에피소드만 발표 비교에 쓴다.
 
 ## P7 인계 확인 (최대 3분)

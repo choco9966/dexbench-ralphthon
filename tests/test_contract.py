@@ -128,3 +128,10 @@ def test_rehearsal_clock_shift(monkeypatch):
     real = now_kst()
     monkeypatch.setenv("DEXBENCH_REHEARSAL_SHIFT_MIN", "180")
     assert abs((real - now_kst()) - timedelta(minutes=180)) < timedelta(seconds=5)
+
+
+def test_rehearsal_clock_shift_ignores_bad_values(monkeypatch):
+    from harness.clock import rehearsal_shift_min
+    for bad in ("30m", "nan", "inf", "1e9"):
+        monkeypatch.setenv("DEXBENCH_REHEARSAL_SHIFT_MIN", bad)
+        assert rehearsal_shift_min() == 0.0

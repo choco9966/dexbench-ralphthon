@@ -957,7 +957,7 @@ class Conductor:
             if freeze < self.freeze:
                 self.freeze, box_end = freeze, min(box_end, freeze)
                 save_state()
-                self.log(f"{strategy}: freeze moved to {freeze:%H:%M} (S3 holds the best)")
+                self.log(f"{strategy}: freeze moved to {freeze:%H:%M} (an Astra strategy, S3 or S4, holds the best)")
             evaluating = self.evaluating(strategy)
             if evaluating:
                 self.activity = now
@@ -1076,13 +1076,14 @@ def main(argv: list[str] | None = None) -> int:
     conductor = Conductor(args.repo, plan, factory, astra_usage=lambda: (ledger.spent(), ledger.reserved()),
                           stop=lambda: stop_eval(args.repo, lambda run_id: _kill_in_container(cfg, run_id)),
                           preflight=lambda strategy: h1_preflight(args.repo, cfg, plan.policy_path))
-    shift = os.environ.get("DEXBENCH_REHEARSAL_SHIFT_MIN")
+    from harness.clock import rehearsal_shift_min
+    shift = rehearsal_shift_min()
     conductor.log(f"plan: sec_per_episode={plan.sec_per_episode} policy_path={plan.policy_path} "
                   f"astra_ok={plan.astra_ok} freeze={conductor.freeze:%H:%M}"
-                  + (f" REHEARSAL clock shift={shift} min" if shift else ""))
+                  + (f" REHEARSAL clock shift={shift:g} min" if shift else ""))
     if shift:
-        conductor._alert(f"{conductor.now()} DEXBENCH_REHEARSAL_SHIFT_MIN={shift} is set: the clock is shifted "
-                         f"(unset it on site)\n")
+        conductor._alert(f"{conductor.now()} the clock is shifted back {shift:g} min "
+                         f"(DEXBENCH_REHEARSAL_SHIFT_MIN; unset it on site)\n")
     print(conductor.run_all())
     return 0
 

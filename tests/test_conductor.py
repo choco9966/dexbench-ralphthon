@@ -888,8 +888,9 @@ def test_fallback_base_is_the_latest_ok_run_when_no_dev_was_valid():
 def test_the_usage_limit_phrase_appears_nowhere_in_the_repo():
     """An agent that prints a file must not put the phrase in the exec log or on the TUI screen."""
     root = Path(__file__).parents[1]
-    hits = subprocess.run(["git", "-C", str(root), "grep", "-l", "-i", C.USAGE_LIMIT], capture_output=True, text=True)
-    assert hits.stdout == ""
+    hits = subprocess.run(["git", "-C", str(root), "grep", "--untracked", "-l", "-i", C.USAGE_LIMIT],
+                          capture_output=True, text=True)
+    assert hits.returncode == 1 and hits.stdout == ""          # 1 = no match (128 would be a git failure)
 
 
 def test_infra_rows_forget_a_crash_once_a_later_run_is_ok():
