@@ -644,3 +644,52 @@ def test_rehearsal_s1_to_s4_carries_policy_and_handoffs(crepo, monkeypatch):
     tree = git(crepo, "ls-tree", "-r", "--name-only", "start/s4-perception")
     assert all(f"policy/{s}.py" in tree for s in ("s1-skills", "s2-verifier", "s3-astra-recovery"))
     assert all(f"strategies/{s}/HANDOFF.md" in tree for s in ("s1-skills", "s2-verifier", "s3-astra-recovery"))
+
+
+def test_rehearsal_l2_env_blocker_routes_to_s5(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+
+    class Agent(FakeDriver):
+        def start(self, strategy, goal_line):
+            self.goal, self.strategy = goal_line, strategy
+            if strategy == "s1-skills":
+                from harness.guard import append_ledger
+                lost = [{"success": None, "run": "train_0", "index": i} for i in range(5)]
+                append_ledger(crepo, crepo / "results/dev.jsonl", json.dumps(
+                    dict(rec(strategy, "smoke", 0, rows=lost, status="infra_fail", run_id="lost"), completed=0)))
+                (crepo / "strategies/s1-skills").mkdir(parents=True, exist_ok=True)
+                (crepo / "strategies/s1-skills/HANDOFF.md").write_text(
+                    "```yaml\nstrategy: s1-skills\noutcome: BLOCKED\nblocker: l2_env\n```\n")
+            self.started = getattr(self, "started", []) + [strategy]
+
+        def status(self):
+            return "blocked" if self.strategy == "s1-skills" else "complete"
+
+    d = Agent([])
+    plan = C.Plan(order=list(C.ORDER) if hasattr(C, "ORDER") else
+                  ["s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception", "s5-h1-planb"],
+                  model="m", sec_per_episode=60, poll_s=0, astra_ok=True, policy_path="A")
+    t = [DAY]
+    cond = C.Conductor(crepo, plan, lambda: d, now=lambda: t[0],
+                       sleep=lambda _: t.__setitem__(0, t[0] + timedelta(minutes=1)), evaluating=lambda s: False,
+                       preflight=lambda s: (True, "ok"))
+    cond.run_all()
+    assert [s for s in d.started if s != "s6-official-astra-diag"] == ["s1-skills", "s5-h1-planb"]
+    assert "l2_env" in d.goal                                         # S5's goal carries the blocker evidence
+
+
+def test_rehearsal_freeze_ends_the_day(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+
+    class Agent(FakeDriver):
+        def status(self):
+            return "complete" if any(s.startswith("[STEER: FREEZE") for s in self.steers) else "active"
+
+    d = Agent([])
+    plan = C.Plan(order=["s1-skills", "s2-verifier"], model="m", sec_per_episode=60, poll_s=0, astra_ok=False)
+    t = [DAY.replace(hour=13, minute=30)]                              # S1's box runs into the 14:00 freeze
+    cond = C.Conductor(crepo, plan, lambda: d, now=lambda: t[0],
+                       sleep=lambda _: t.__setitem__(0, t[0] + timedelta(minutes=1)), evaluating=lambda s: True,
+                       stop=lambda: None)                              # busy with a run the whole time
+    assert cond.run_all() == "FREEZE"
+    assert json.loads((crepo / "runs/conductor_done.json").read_text())["done"] == {"s1-skills": "FREEZE"}
