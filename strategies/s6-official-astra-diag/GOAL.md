@@ -1,0 +1,1 @@
+(/goal 전략 아님) 공식 Astra 등록 모델은 pilot 20행만 돌 수 있고 그 행이 우리 holdout 행과 같아 Codex에게 보이면 안 된다(DexBench `model_run._selection`, `protocol.cell_rows`). 최종 평가 단계에서 사람이 `uv run python -m harness.queue queue_final.toml --i-am-human`의 holdout 항목으로, strategy.toml의 `timeout_min` 안에서만 돌린다. 끝난 에피소드의 영상과 성공 여부를 우리 최고 정책의 같은 행과 나란히 발표에 쓴다.

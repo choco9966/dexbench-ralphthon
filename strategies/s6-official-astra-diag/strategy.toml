@@ -1,0 +1,8 @@
+# Not a /goal strategy: a person runs it in the final evaluation (holdout tier only, --i-am-human).
+path = "registered"
+registered_model = "astra_l1_shapes"
+cost_budget_usd = 5.0
+timeout_min = 30
+max_smoke = 0
+max_dev = 0
+time_box_min = 30
