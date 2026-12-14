@@ -5,3 +5,10 @@ flags = { skills = true }
 max_smoke = 2
 max_dev = 1
 time_box_min = 40
+
+# h1's Run names are not l2's train_0/train_1. On site, read them from the S5 preflight
+# (run_benchmark_cell.py --task h1 --prepare_only) and uncomment, keeping l2's row ranges:
+# [slices]
+# smoke = { <run_a> = [10, 11], <run_b> = [10, 11] }
+# dev = { <run_a> = [10, 15], <run_b> = [10, 15] }
+# holdout = { <run_a> = [0, 10], <run_b> = [0, 10] }
