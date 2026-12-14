@@ -4,7 +4,7 @@
 
 ## 0. 전날 (사람)
 
-- [ ] PR을 쌓인 순서대로 `main`에 머지한다: #11 → #12 → #20 → #21 → #22 → #23 → #24 → #25 → #26 → #27 → #28. 전략 초안 PR #29–#34는 머지하지 않는다. 브랜치 `strategy/*`는 그대로 두며, conductor가 여기서 `strategies/<id>/`를 가져간다.
+- [x] 하네스 PR은 모두 `main`에 머지되어 있다(#11–#28, #36, #39, #40). 전략 PR #29–#34는 머지하지 않는다. 브랜치 `strategy/*`는 그대로 두며, conductor가 여기서 `strategies/<id>/`(strategy.toml, HANDOFF)를 가져간다. 목표문은 `main`의 `prompts/goals/<id>.md`다.
 - [ ] OpenAI 프로젝트 지출 한도를 걸어 둔다(예: $50). 하네스 장부(`harness/budget.py`)는 정책 코드 안의 호출만 막는다. 키가 정책 프로세스 환경에 있으므로 이것만으로는 완전히 막을 수 없다.
 - [ ] 노트북에서 `uv run pytest -q`가 통과하는지 확인한다.
 
@@ -26,7 +26,7 @@
 | 10:45 | 5절 conductor 시작(S1부터 자동) |
 | 11:30– | 랍스터 룰: 손대지 않는다. conductor가 전략을 넘긴다 |
 | 12:30 | 6절 판단(보기만, 필요할 때만 개입) |
-| ≤14:00 | 동결. conductor가 스스로 끝낸다. 시각 = `min(14:00, 15:05 − final_rows·sec_ep·1.2 − 10분)`, S3가 best이면 sec_ep×1.5 |
+| ≤14:00 | 동결. conductor가 스스로 끝낸다. 시각 = `min(14:00, 15:05 − final_rows·sec_ep·1.2 − 10분)`, S3·S4가 best이면 sec_ep×1.5 |
 | 동결–15:05 | 7절 최종 평가 (holdout 20행 기본) |
 | 15:05–15:30 | 8절 제출·포스터 |
 
@@ -67,7 +67,7 @@ scripts/site/preflight.sh P2 && scripts/site/preflight.sh P3
 scripts/site/preflight.sh status
 ```
 
-- `cp harness.example.toml harness.toml`. `USER`를 바꾸면 끝이다(경로는 이미지 기준으로 적혀 있음). `cp conductor.example.toml conductor.toml`. `model`은 현장 Codex 모델 목록에서 확인한다.
+- `cp harness.example.toml harness.toml`. `USER`를 바꾸면 끝이다(경로는 이미지 기준으로 적혀 있음). `cp conductor.example.toml conductor.toml`. `model`은 현장 Codex 모델 목록에서 확인한다. `effort`(실행자 Codex 추론 강도)를 비워 두면 그 서버의 `~/.codex/config.toml`을 따른다. `codex exec -m <model> "echo"` 한 번으로 출력 머리의 `reasoning effort`를 확인한다. 강도가 높을수록 Codex 사용량을 빨리 쓴다.
 - `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다. 같은 폴더에서 리허설을 했다면 `runs/conductor_*.json`, `runs/active_eval.json`, `runs/ALERT`, 리허설 태그(`best/*`, `start/*`)도 지운다. conductor는 다른 날짜의 상태 파일을 무시하지만, 태그는 남는다. 장부 그림자 `../.dexbench-ralphthon-harness/`도 지운다(`rm -rf ../.dexbench-ralphthon-harness`). 남아 있으면 첫 `harness.run`이 리허설 장부를 되살린다.
 - 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 그래서 환경을 바꾼 뒤에는 `tmux -L dexbench kill-server`로 그 서버를 내린다. 키는 argv나 파일에 쓰지 않는다.
 - `codex login`(헤드리스 서버면 `codex login --device-auth`). 그다음 `scripts/site/preflight.sh A0`.
@@ -121,16 +121,16 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 - conductor가 죽으면 같은 명령으로 다시 띄운다. 끝난 전략은 건너뛰고(그 HANDOFF는 다시 읽는다), 진행 중이던 전략은 같은 마감으로 이어서 감시한다. Codex 세션이 살아 있으면 그대로 붙고, 없으면 진행 중인 평가를 멈춘 뒤 목표를 다시 보낸다.
 - 현장에서 하네스를 고쳐야 하면 conductor를 띄울 때의 브랜치(보통 `main`)에 커밋한다. 다음 전략부터 반영된다. 커밋하지 않은 하네스 수정은 전략이 바뀔 때 stash로 옮겨지고 `runs/ALERT`에 남는다.
 - 진행 중인 전략을 처음부터 다시 하려면 `runs/conductor_state.json`을 지우고 다시 띄운다. 이때 그 전략의 상한이 초기화된다.
-- Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다.
-- S5(h1)로 넘어가야 하는 상황인데 `strategies/s5-h1-planb/strategy.toml`의 `[slices]`가 비어 있으면, conductor 사전 점검 출력(`--prepare_only`)에서 h1 Run 이름을 찾는다. 그 이름을 `strategy/s5-h1-planb` 브랜치의 toml에 채우고 커밋한 뒤 다시 띄운다.
+- Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다. 두 드라이버 모두 Codex가 찍는 한도 문구로 알아챈다(exec는 로그, tmux는 화면). 리허설(12-14)에서 한도에 걸렸을 때 이 처리가 없어 전략 셋이 3분 만에 넘어갔다. 한도가 풀리는 시각은 그 문구에 나온다(`try again at …`). 현장 계정의 한도와 남은 양을 08:30에 확인한다.
+- S5(h1)의 `[slices]`는 DexBench @769724a 매니페스트의 h1 train Run 이름(harmynta_deep_plate_22, ikea_365_bowl_16, ikea_365_bowl_22)으로 미리 채워 두었다. 현장 DexBench 커밋이 다르면 conductor 사전 점검 출력(`--prepare_only`)의 Run 이름과 맞는지 보고, 다르면 `strategy/s5-h1-planb` 브랜치의 toml을 고쳐 커밋한 뒤 다시 띄운다.
 
 ## 6. 12:30 판단
 
-단계별 도달로 판단한다(성공 0 여부가 아니다). `results/dev.jsonl` 행의 `stage`와 `failures.md`를 본다.
+단계별 도달로 판단한다(성공 0 여부가 아니다). `runs/<run_id>/failures.md`의 첫 표(벤치 기록: `bench_stage`, `terminated_by`)를 본다. 정책 trace의 `stage`는 정책이 스스로 믿은 것이라 참고만 한다.
 
-- 파지·들기까지 가면 그대로 둔다.
-- IK 경로 자체가 안 되면(APPROACH에서 전부 실패) 경로 A↔B를 바꾼다. `conductor.toml`에 `policy_path`를 쓰고 `runs/conductor_state.json`을 지운 뒤 다시 띄운다.
-- l2 환경이 막혀 infra_fail이 반복되면 conductor가 S5로 간다. 사람은 `[slices]`만 채운다(5절).
+- 벤치가 LIFTED 이상을 기록하면 그대로 둔다.
+- IK 경로 자체가 안 되면(벤치 NONE, trace도 APPROACH에서 전부 실패) 경로 A↔B를 바꾼다. `conductor.toml`에 `policy_path`를 쓰고 `runs/conductor_state.json`을 지운 뒤 다시 띄운다.
+- l2 환경이 막혀 infra_fail이 반복되면 conductor가 S5로 간다(Run 이름은 5절).
 
 ## 7. 최종 평가 (동결 직후, 사람)
 

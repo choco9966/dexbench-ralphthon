@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -141,7 +142,8 @@ def test_entry_conditions():
         {"success": False, "failure_type": "approach_miss"}] * 3 + [{"success": False, "failure_type": "grasp_slip"}] * 2)
     assert C.entry_check("s4-perception", [pos], {}, DAY, freeze, 60, True)[0]
     assert not C.entry_check("s5-h1-planb", [pos], {}, DAY, freeze, 60, True)[0]
-    assert C.entry_check("s5-h1-planb", [], {"s1-skills": {"blocker": "l2_env"}}, DAY, freeze, 60, True)[0]
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None}])
+    assert C.entry_check("s5-h1-planb", [lost], {"s1-skills": {"blocker": "l2_env"}}, DAY, freeze, 60, True)[0]
 
 
 # ---------- drivers ----------
@@ -198,6 +200,7 @@ def test_exec_driver_status_and_resume(tmp_path):
 
         def __init__(self, argv, **kw):
             started.append(argv)
+            assert kw.get("stdin") is subprocess.DEVNULL      # codex exec reads an open stdin and never starts
             self.terminated = False
 
         def poll(self):
@@ -214,6 +217,7 @@ def test_exec_driver_status_and_resume(tmp_path):
     assert d.status() == "active"
     assert started[1][2] == "resume" and "--dangerously-bypass-approvals-and-sandbox" in started[1]
     assert "0199a7a0-1111-2222-3333-444455556666" in started[1] and "[STEER: A]" in started[1][-1]
+    assert d.status() == "active" and d.status() == "active"      # resumed up to MAX_RESUMES (3) times
     assert d.status() == "blocked"
     P.running = True
     d.start("s1-skills", "again")
@@ -360,7 +364,8 @@ def test_entry_l2_env_s1_gates_s3_share_and_infra_rows():
     freeze = DAY.replace(hour=14, minute=0)
     grasped = rec("s1-skills", "smoke", 0, rows=[{"success": False, "stage": "LIFT_VERIFY", "failure_type": "lift_fail"}] * 2)
     broken = {"s1-skills": {"blocker": "l2_env"}}
-    assert not C.entry_check("s3-astra-recovery", [grasped], broken, DAY, freeze, 60, True)[0]
+    one_lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None}])
+    assert not C.entry_check("s3-astra-recovery", [grasped, one_lost], broken, DAY, freeze, 60, True)[0]
     assert not C.entry_check("s1-skills", [], {}, DAY, freeze, 60, True, "UNKNOWN")[0]
     assert C.entry_check("s1-skills", [], {}, DAY, freeze, 60, True, "B")[0]
     # 12:50 with sec_ep 120: S3's share (15 + 2*6.8 + 27*... min) is reserved, so S2 cannot start; S3 can
@@ -718,3 +723,185 @@ def test_bench_summary_counts_benchmark_records_only():
                     {"success": False, "stage": "GRASP"}, {"success": True, "bench_stage": "PLACED"}]}
     assert C.bench_summary(rec) == "LIFTED/object_dropped 2"
     assert C.bench_summary({"rows": [{"success": False, "stage": "GRASP"}]}) == "none"
+
+
+def test_l2_env_claim_needs_an_infra_fail_row_in_the_ledger():
+    """An agent's ``blocker: l2_env`` alone (a rehearsal agent wrote it after one ok smoke) must not skip S2–S4."""
+    freeze = DAY.replace(hour=14, minute=0)
+    claim = {"s1-skills": {"blocker": "l2_env"}}
+    grasped = rec("s1-skills", "smoke", 0, rows=[{"success": False, "bench_stage": "LIFTED"}] * 2)
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None}])
+    assert C.entry_check("s3-astra-recovery", [grasped], claim, DAY, freeze, 60, True)[0]
+    assert not C.entry_check("s5-h1-planb", [grasped], claim, DAY, freeze, 60, True)[0]
+    ok, why = C.entry_check("s3-astra-recovery", [grasped, lost], claim, DAY, freeze, 60, True)
+    assert not ok and "l2 environment" in why
+    assert C.entry_check("s5-h1-planb", [grasped, lost], claim, DAY, freeze, 60, True)[0]
+
+
+def test_exec_driver_reports_a_codex_usage_limit_not_blocked(tmp_path):
+    """A rehearsal hit the Codex usage limit; the exec driver said 'blocked' and the conductor burned S1, S2, S5
+    in three minutes. The limit must read as usage_limited (the conductor HALTs and a restart resumes)."""
+    class P:
+        def __init__(self, argv, **kw):
+            pass
+
+        def poll(self):
+            return 1
+
+    d = C.ExecResumeDriver(tmp_path, "m", popen=P)
+    d.start("s1-skills", "goal")
+    (tmp_path / "runs/codex_s1-skills_0.log").write_text(
+        "session id: 0199a7a0-1111-2222-3333-444455556666\nERROR: You’ve " + C.USAGE_LIMIT + ". Upgrade to Pro "
+        "... or try again at 4:17 PM.\n")
+    assert d.status() == "usage_limited"
+    assert C.decide(C.Ctx(now=DAY, strategy="s1-skills", goal_status="usage_limited", records=[], B=None, target=4,
+                          box_end=DAY + timedelta(hours=1), freeze_at=DAY + timedelta(hours=3),
+                          hard_stop=DAY + timedelta(hours=4), astra_committed_usd=0, idle_min=0,
+                          evaluating=False)).kind == "HALT"
+
+
+def test_tmux_driver_reads_a_usage_limit_off_the_screen(monkeypatch, tmp_path):
+    """Whether the TUI marks the goal row on a usage limit is unverified, so the screen decides too."""
+    monkeypatch.setenv("CONDUCTOR_TUI_WAIT_S", "0")
+    screen = [""]
+
+    class Store:
+        def latest_since(self, ms):
+            return ("thread-1", "active")
+
+    def run(argv, **kw):
+        out = screen[0] if "capture-pane" in argv else ""
+        return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
+
+    d = C.TmuxGoalDriver(tmp_path, "m", store=Store(), run=run, log=lambda m: None)
+    d.start("s1-skills", "goal")
+    assert d.status() == "active"
+    screen[0] = "■ You’ve " + C.USAGE_LIMIT + ". Upgrade to Pro ... try again at 4:17 PM."
+    assert d.status() == "usage_limited"
+
+
+def test_blocker_evidence_names_real_blockers_and_the_ledger():
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail",
+               rows=[{"run": "train_0", "index": 10, "success": None}, {"run": "train_1", "index": 10, "success": None}])
+    text = C.blocker_evidence({"s1-skills": {"blocker": None}, "s2-verifier": {"blocker": "l2_env"}}, [lost])
+    assert "s1-skills" not in text and "s2-verifier: l2_env" in text and "infra_fail" in text and "2" in text
+    assert "null" not in C.blocker_evidence({"s1-skills": {"blocker": None}}, [lost])
+
+
+def test_drivers_pass_the_plans_reasoning_effort_only_when_set(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONDUCTOR_TUI_WAIT_S", "0")
+    calls, started = [], []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    class P:
+        def __init__(self, argv, **kw):
+            started.append(argv)
+
+        def poll(self):
+            return None
+
+    C.TmuxGoalDriver(tmp_path, "m", store=None, run=run, log=lambda m: None, effort="high").start("s1-skills", "g")
+    new = next(c for c in calls if "new-session" in c)[-1]
+    assert "-c model_reasoning_effort=high" in new
+    C.ExecResumeDriver(tmp_path, "m", popen=P, effort="high").start("s1-skills", "g")
+    C.ExecResumeDriver(tmp_path, "m", popen=P).start("s1-skills", "g")
+    assert "model_reasoning_effort=high" in started[0] and not any("model_reasoning_effort" in a for a in started[1])
+    assert C.Plan(order=[], model="m").effort is None
+
+
+# ---------- unattended-readiness review (Gemini, 2026-12-14), each checked against the code ----------
+
+def test_exec_driver_treats_freeze_now_as_urgent(tmp_path):
+    class P:
+        def __init__(self, argv, **kw):
+            self.terminated = False
+
+        def poll(self):
+            return None if not self.terminated else 0
+
+        def terminate(self):
+            self.terminated = True
+
+    d = C.ExecResumeDriver(tmp_path, "m", popen=P)
+    d.start("s1-skills", "g")
+    freeze = (Path(__file__).parents[1] / "prompts/steers/freeze.md").read_text().split()[0:2]
+    d.steer(" ".join(freeze) + " now")
+    assert d.proc.terminated
+
+
+def test_repeated_failure_ignores_unknown_and_does_not_tell_the_agent_to_quit():
+    def ctx(records):
+        return C.Ctx(now=DAY, strategy="s1-skills", goal_status="active", records=records, B=None, target=4,
+                     box_end=DAY + timedelta(hours=1), freeze_at=DAY + timedelta(hours=3),
+                     hard_stop=DAY + timedelta(hours=4), astra_committed_usd=0, idle_min=0, evaluating=True)
+    unknown = [{"success": False, "failure_type": None}] * 2
+    a, b = rec("s1-skills", "smoke", 0, rows=unknown, run_id="a"), rec("s1-skills", "smoke", 0, rows=unknown, run_id="b")
+    assert C.decide(ctx([a, b])).kind == "WAIT"
+    slip = [{"success": False, "failure_type": "grasp_slip"}] * 2
+    a, b = rec("s1-skills", "smoke", 0, rows=slip, run_id="a"), rec("s1-skills", "smoke", 0, rows=slip, run_id="b")
+    assert C.decide(ctx([a, b])).steer == "repeated_failure"
+    text = (Path(__file__).parents[1] / "prompts/steers/repeated_failure.md").read_text()
+    assert "STALLED" not in text
+
+
+def test_idle_watches_policy_tests_too(crepo):
+    cond, t = make(crepo, FakeDriver([]))
+    cond.activity = DAY - timedelta(hours=1)
+    (crepo / "tests/policy").mkdir(parents=True, exist_ok=True)
+    f = crepo / "tests/policy/test_new.py"
+    f.write_text("x\n")
+    os.utime(f, (DAY.timestamp(), DAY.timestamp()))
+    assert cond._idle_min("s1-skills") < 1
+
+
+def test_astra_and_h1_strategies_get_slower_episode_estimates():
+    assert C.sec_ep_for("s4-perception", 100) == 150        # S4 inherits S3's code with the astra flag on
+    assert C.sec_ep_for("s5-h1-planb", 100) == pytest.approx(220)         # h1's cap is 55 s against l2's 25 s
+    assert C.sec_ep_for("s2-verifier", 100) == 100
+
+
+def test_s2_entry_counts_grasp_failures_from_the_benchmark():
+    """S1 has no verifier, so its trace says unknown; the benchmark shows where the box stopped."""
+    freeze = DAY.replace(hour=14, minute=0)
+    rows = [{"success": True, "bench_stage": "PLACED"}] * 3 + \
+        [{"success": False, "bench_stage": "LIFTED", "failure_type": None}] * 4 + \
+        [{"success": False, "bench_stage": "OVER_CONVEYOR", "failure_type": None}] * 3
+    assert C.entry_check("s2-verifier", [rec("s1-skills", "dev", 3, rows=rows)], {}, DAY, freeze, 60, False)[0]
+    placed_wrong = [{"success": True, "bench_stage": "PLACED"}] * 3 + \
+        [{"success": False, "bench_stage": "OVER_CONVEYOR", "failure_type": "grasp_miss"}] * 7
+    ok, why = C.entry_check("s2-verifier", [rec("s1-skills", "dev", 3, rows=placed_wrong)], {}, DAY, freeze, 60, False)
+    assert not ok and "grasp" in why
+
+
+def test_fallback_base_is_the_latest_ok_run_when_no_dev_was_valid():
+    smoke = dict(rec("s1-skills", "smoke", 0), git_sha="aaa", run_id="s1")
+    later = dict(rec("s1-skills", "smoke", 1), git_sha="bbb", run_id="s2")
+    lost = dict(rec("s1-skills", "smoke", 0, status="infra_fail"), git_sha="ccc", run_id="s3")
+    other = dict(rec("s3-astra-recovery", "smoke", 0), git_sha="ddd", run_id="s4")
+    assert C.fallback_base([smoke, later, lost, other], ["s1-skills"]) == "bbb"
+    assert C.fallback_base([lost], ["s1-skills"]) is None
+
+
+def test_the_usage_limit_phrase_appears_nowhere_in_the_repo():
+    """An agent that prints a file must not put the phrase in the exec log or on the TUI screen."""
+    root = Path(__file__).parents[1]
+    hits = subprocess.run(["git", "-C", str(root), "grep", "--untracked", "-l", "-i", C.USAGE_LIMIT],
+                          capture_output=True, text=True)
+    assert hits.returncode == 1 and hits.stdout == ""          # 1 = no match (128 would be a git failure)
+
+
+def test_infra_rows_forget_a_crash_once_a_later_run_is_ok():
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None},
+                                                                  {"run": "train_1", "index": 10, "success": None}])
+    ok = rec("s1-skills", "smoke", 0)
+    assert C.infra_rows([lost, ok]) == 0 and C.infra_rows([ok, lost]) == 2
+    claim = {"s1-skills": {"blocker": "l2_env"}}
+    assert not C.l2_env_broken([lost, ok], claim)
+
+
+def test_blocker_evidence_skips_yaml_null_strings():
+    text = C.blocker_evidence({"s1-skills": {"blocker": "null"}, "s2-verifier": {"blocker": "UNKNOWN"}}, [])
+    assert "s1-skills" not in text and "s2-verifier" not in text

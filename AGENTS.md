@@ -110,7 +110,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 `harness.run`이 실행 직전 허용 경로를 자동 커밋(`run <run_id>`)하므로 너는 커밋하지 않는다. 이 전략의 첫 유효 dev는 항상, 그 뒤로는 이 전략의 기존 최고를 넘을 때 하네스가 `best/<strategy>` 태그를 단다(이전 태그는 `best/<strategy>@n`으로 남는다). 시작 기준 B보다 나은지는 conductor가 따로 본다. 태그를 지우거나 옮기지 않는다. 후보가 best보다 나쁘면 `git checkout best/<strategy> -- policy/`(best가 없으면 시작 ref)로 되돌리고 다음 가설로 간다. 동률이면 더 단순한 쪽을 유지한다.
 
 ### 8. 시간
-시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분(`sec_per_episode`는 `runs/conductor_state.json` 값, 없으면 `runs/onsite/report.json`; S3는 × 1.5). 이것이 전략 마감이나 동결 시각 중 이른 쪽을 넘으면 시작하지 않고 인계한다. `harness.run`도 이 경우 실행을 거절한다(종료 코드 3). 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.
+시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분(`sec_per_episode`는 `runs/conductor_state.json` 값, 없으면 `runs/onsite/report.json`; S3·S4는 × 1.5, h1(S5)은 × 2.2). 이것이 전략 마감이나 동결 시각 중 이른 쪽을 넘으면 시작하지 않고 인계한다. `harness.run`도 이 경우 실행을 거절한다(종료 코드 3). 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.
 
 ### 9. Astra
 호출은 `harness/astra.py`의 `call_astra`로만(장부 예약 포함). 직접 API 호출 금지. 정상 진행 중에는 부르지 않는다. 실패한 응답을 반복 재호출하지 않는다. 응답은 네가 policy/에 정의한 허용 스킬·인자 범위 안에서만 실행한다. 정산+예약이 $40을 넘으면 비필수 호출을 멈춘다.
@@ -144,6 +144,7 @@ astra_calls: 14
 astra_cost_usd: 3.2
 ```
 `## 세부`에는 남은 실패, 효과 없던 수정, 다음에 검증할 가설 최대 3개, 알려진 위험. 모르는 값은 UNKNOWN. 개선이 없으면 없다고 쓴다.
+`blocker: l2_env`는 이 전략의 `harness.run`이 infra_fail로 끝나 장부에 못 돈 행이 남았을 때만 쓴다. 실행이 ok인데 영상·결과가 이상해 보이는 것은 l2_env가 아니다. 정책·관측 문제로 보고 계속한다. conductor는 장부 근거가 없는 l2_env를 무시한다.
 
 ### 14. steer 메시지
 `[STEER: ...]`로 시작하는 메시지는 conductor가 보낸 것이다. 목표문보다 우선하되 이 문서의 금지 사항은 풀지 못한다.

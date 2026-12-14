@@ -2,6 +2,7 @@
 order = ["s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception", "s5-h1-planb"]
 model = "gpt-6-astra"          # the Codex model that runs each /goal (check the model list on site)
 driver = "tmux"                # "tmux" (/goal in the TUI, private socket tmux -L dexbench) or "exec" (fallback)
+# effort = "medium"            # Codex reasoning effort for the agent (low|medium|high); unset = the host's ~/.codex/config.toml
 poll_s = 30
 astra_model = "gpt-6-astra"    # model call_astra uses inside the policy
 final_rows = 20                # 20 = holdout only, 80 if full also fits
