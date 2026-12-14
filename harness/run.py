@@ -457,8 +457,30 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
                     astra_calls=astra_calls, astra_usd=round(astra_usd, 4),
                     task=spec.task, tier=spec.tier, strategy=spec.strategy)
     (run_dir / "failures.md").write_text(failures_markdown(rows))
+    if is_valid_dev(rec):
+        previous = [r["successes"] for r in _records(_ledger(cfg, spec.tier))
+                    if r.get("strategy") == spec.strategy and is_valid_dev(r) and r.get("task") == spec.task]
+        if not previous or rec.successes > max(previous):
+            rec.note = (rec.note + "; " if rec.note else "") + "tagged " + guard.tag_best(cfg.repo, spec.strategy, sha)
     guard.append_ledger(cfg.repo, _ledger(cfg, spec.tier), json.dumps(asdict(rec), ensure_ascii=False))
     return rec
+
+
+def is_valid_dev(rec) -> bool:
+    get = rec.get if isinstance(rec, dict) else lambda k, d=None: getattr(rec, k, d)
+    return get("tier") == "dev" and get("planned") == 10 and get("completed") == 10 and get("status") == "ok"
+
+
+def _records(path: Path) -> list[dict]:
+    out = []
+    for line in path.read_text().splitlines() if path.is_file() else []:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict):
+            out.append(rec)
+    return out
 
 
 def config_from_env(repo: Path) -> HarnessConfig:

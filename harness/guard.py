@@ -138,3 +138,18 @@ def restore_ledgers(repo: Path) -> list[str]:
             _atomic_write(ledger, shadow.read_bytes())
             restored.append(f"results/{shadow.name}")
     return restored
+
+
+def tag_best(repo: Path, strategy: str, sha: str) -> str:
+    """Point ``best/<strategy>`` at ``sha``, keeping the previous one as ``best/<strategy>@<n>``."""
+    tag = f"best/{check_strategy(strategy)}"
+    old = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+                         capture_output=True, text=True)
+    if old.returncode == 0:
+        n = 1
+        while subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{tag}@{n}"],
+                             capture_output=True).returncode == 0:
+            n += 1
+        _git(repo, "tag", f"{tag}@{n}", old.stdout.strip())
+    _git(repo, "tag", "-f", tag, sha)
+    return tag

@@ -1,0 +1,10 @@
+# Copy to conductor.toml on site and fill from runs/onsite/report.json.
+order = ["s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception", "s5-h1-planb"]
+model = "gpt-6-astra"          # the Codex model that runs each /goal (check `codex` model list on site)
+driver = "tmux"                # "tmux" (/goal in the TUI) or "exec" (codex exec + resume, fallback)
+sec_per_episode = 120          # measured at gate G2
+poll_s = 30
+astra_ok = false               # gate G5 passed
+policy_path = "A"              # gate G3: A (in-container) or B (host server)
+astra_model = "gpt-6-astra"    # model call_astra uses inside the policy
+final_rows = 20                # 20 = holdout only, 80 if full also fits
