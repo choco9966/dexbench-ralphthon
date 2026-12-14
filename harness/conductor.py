@@ -366,6 +366,12 @@ class TmuxGoalDriver:
         if self.session:
             self._tmux("kill-session", "-t", self.session)
 
+    def screen(self) -> str:
+        """The session's visible screen, for a site check that failed."""
+        done = subprocess.run([*shlex.split(self.tmux), "capture-pane", "-p", "-t", self.session or ""],
+                              capture_output=True, text=True)
+        return done.stdout
+
 
 class ExecResumeDriver:
     """Fallback: ``codex exec`` with the goal text, then ``codex exec resume <session>`` with queued steers until

@@ -94,3 +94,54 @@ def test_site_gates_run_fresh(cfg, monkeypatch):
     monkeypatch.setattr(O, "load_spec", lambda repo, strategy, tier: object())
     O.check(cfg, ["G3"])
     assert seen == [True]
+
+
+class _Agent:
+    """Writes a ledger line and the HANDOFF on its second poll, then reports complete."""
+    def __init__(self, cfg, final="complete", write=True):
+        self.cfg, self.final, self.write, self.polls, self.stopped, self.goal = cfg, final, write, 0, False, None
+
+    def start(self, strategy, goal):
+        self.goal = (strategy, goal)
+
+    def status(self):
+        self.polls += 1
+        if self.polls == 2 and self.write:
+            self.cfg.results_dir.mkdir(exist_ok=True)
+            with (self.cfg.results_dir / "dev.jsonl").open("a") as f:
+                f.write('{"run_id": "g6"}\n')
+            (self.cfg.repo / "strategies/s0-smoke/HANDOFF.md").write_text("```yaml\nstrategy: s0-smoke\n```\n")
+        return self.final if self.polls >= 2 else "active"
+
+    def stop(self):
+        self.stopped = True
+
+    def screen(self):
+        return "codex: waiting for approval"
+
+
+def _clock():
+    t = [0.0]
+    return (lambda: t[0]), (lambda s: t.__setitem__(0, t[0] + s))
+
+
+def test_g6_passes_on_a_new_ledger_line_and_complete_and_removes_its_note(cfg):
+    import shutil
+    from pathlib import Path
+    shutil.copytree(Path(__file__).resolve().parents[1] / "prompts", cfg.repo / "prompts", dirs_exist_ok=True)
+    agent = _Agent(cfg)
+    clock, sleep = _clock()
+    out = O.g6(cfg, agent, clock=clock, sleep=sleep)
+    assert out["pass"] and out["new_lines"] == 1 and agent.stopped
+    assert agent.goal[0] == "s0-smoke" and "--fresh" in agent.goal[1] and "\n" not in agent.goal[1]
+    assert not (cfg.repo / "strategies/s0-smoke/HANDOFF.md").exists()
+
+
+def test_g6_times_out_with_the_screen(cfg):
+    import shutil
+    from pathlib import Path
+    shutil.copytree(Path(__file__).resolve().parents[1] / "prompts", cfg.repo / "prompts", dirs_exist_ok=True)
+    agent = _Agent(cfg, final="active", write=False)
+    clock, sleep = _clock()
+    out = O.g6(cfg, agent, timeout_s=60, clock=clock, sleep=sleep)
+    assert not out["pass"] and "approval" in out["screen_tail"] and agent.stopped

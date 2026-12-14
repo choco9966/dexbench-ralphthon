@@ -6,6 +6,7 @@ import argparse
 import json
 import shlex
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -89,12 +90,50 @@ def g5(cfg: HarnessConfig, transport=None) -> dict:
     return {"pass": result.ok, "reason": result.reason, "latency_s": round(result.latency_s, 2)}
 
 
-def check(cfg: HarnessConfig, gates: list[str], run: Runner | None = None, sh=_sh, transport=None) -> dict:
+def _lines(path: Path) -> int:
+    return len(path.read_text().splitlines()) if path.is_file() else 0
+
+
+def g6(cfg: HarnessConfig, driver, timeout_s: float = 900, poll_s: float = 10, clock=time.time,
+       sleep=time.sleep) -> dict:
+    """The agent loop as the conductor runs it: Codex gets a goal to run one fresh S0 smoke and write a HANDOFF.
+    Pass = a new ledger line and the goal complete (the exec driver: a new HANDOFF) within ``timeout_s``."""
+    from harness.conductor import one_line
+    ledger = cfg.results_dir / "dev.jsonl"
+    handoff = cfg.repo / "strategies" / "s0-smoke" / "HANDOFF.md"
+    before, start = _lines(ledger), clock()
+    driver.start("s0-smoke", one_line((cfg.repo / "prompts" / "goals" / "g6-smoke.md").read_text()))
+    status = None
+    try:
+        while clock() - start < timeout_s:
+            sleep(poll_s)
+            status = driver.status()
+            if status in ("blocked", "usage_limited", "budget_limited"):
+                break
+            if status == "complete" and _lines(ledger) > before:
+                return {"pass": True, "status": status, "new_lines": _lines(ledger) - before,
+                        "wall_s": round(clock() - start, 1)}
+        out = {"pass": False, "status": status, "new_lines": _lines(ledger) - before,
+               "wall_s": round(clock() - start, 1)}
+        screen = getattr(driver, "screen", None)
+        if screen:
+            out["screen_tail"] = screen()[-1500:]
+        return out
+    finally:
+        driver.stop()
+        if handoff.is_file() and subprocess.run(["git", "-C", str(cfg.repo), "ls-files", "--error-unmatch",
+                                                 str(handoff)], capture_output=True).returncode != 0:
+            handoff.unlink()  # the smoke's note, not a strategy's handoff
+
+
+def check(cfg: HarnessConfig, gates: list[str], run: Runner | None = None, sh=_sh, transport=None,
+          driver_factory=None) -> dict:
     run = run or (lambda strategy: run_cell(load_spec(cfg.repo, strategy, "smoke"), cfg, fresh=True))
     path = cfg.runs_dir / "onsite" / "report.json"
     report = json.loads(path.read_text()) if path.is_file() else {"gates": {}}
     steps = {"G1": lambda: g1(cfg, sh), "G2": lambda: g2(cfg, run), "G3": lambda: g3(cfg, run),
-             "G4": lambda: _run_gate(run("s0-slow")), "G5": lambda: g5(cfg, transport)}
+             "G4": lambda: _run_gate(run("s0-slow")), "G5": lambda: g5(cfg, transport),
+             "G6": lambda: g6(cfg, (driver_factory or _driver_from_plan(cfg))())}
     for gate in gates:
         astra_gate = report["gates"].get("G5")
         if gate == "G4" and astra_gate is not None and not astra_gate.get("pass"):  # no Astra, no S3: its slow-first check is moot
@@ -121,9 +160,17 @@ def check(cfg: HarnessConfig, gates: list[str], run: Runner | None = None, sh=_s
     return report
 
 
+def _driver_from_plan(cfg: HarnessConfig):
+    """The driver conductor.toml names (model, tmux or exec), so G6 checks what the conductor will run."""
+    from harness.conductor import ExecResumeDriver, TmuxGoalDriver, load_plan
+    plan = load_plan(cfg.repo / "conductor.toml")
+    return (lambda: TmuxGoalDriver(cfg.repo, plan.model)) if plan.driver == "tmux" else \
+        (lambda: ExecResumeDriver(cfg.repo, plan.model))
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("gates", nargs="*", default=["G1", "G2", "G3", "G5", "G4"])
+    p.add_argument("gates", nargs="*", default=["G1", "G2", "G3", "G5", "G4"], help="G6 only when named")
     p.add_argument("--repo", type=Path, default=Path.cwd())
     args = p.parse_args(argv)
     report = check(config_from_env(args.repo), [g.upper() for g in args.gates])
