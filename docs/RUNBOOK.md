@@ -122,7 +122,7 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 - 현장에서 하네스를 고쳐야 하면 conductor를 띄울 때의 브랜치(보통 `main`)에 커밋한다. 다음 전략부터 반영된다. 커밋하지 않은 하네스 수정은 전략이 바뀔 때 stash로 옮겨지고 `runs/ALERT`에 남는다.
 - 진행 중인 전략을 처음부터 다시 하려면 `runs/conductor_state.json`을 지우고 다시 띄운다. 이때 그 전략의 상한이 초기화된다.
 - Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다. 두 드라이버 모두 Codex가 찍는 한도 문구로 알아챈다(exec는 로그, tmux는 화면). 리허설(12-14)에서 한도에 걸렸을 때 이 처리가 없어 전략 셋이 3분 만에 넘어갔다. 한도가 풀리는 시각은 그 문구에 나온다(`try again at …`). 현장 계정의 한도와 남은 양을 08:30에 확인한다.
-- S5(h1)로 넘어가야 하는 상황인데 `strategies/s5-h1-planb/strategy.toml`의 `[slices]`가 비어 있으면, conductor 사전 점검 출력(`--prepare_only`)에서 h1 Run 이름을 찾는다. 그 이름을 `strategy/s5-h1-planb` 브랜치의 toml에 채우고 커밋한 뒤 다시 띄운다.
+- S5(h1)의 `[slices]`는 DexBench @769724a 매니페스트의 h1 train Run 이름(harmynta_deep_plate_22, ikea_365_bowl_16, ikea_365_bowl_22)으로 미리 채워 두었다. 현장 DexBench 커밋이 다르면 conductor 사전 점검 출력(`--prepare_only`)의 Run 이름과 맞는지 보고, 다르면 `strategy/s5-h1-planb` 브랜치의 toml을 고쳐 커밋한 뒤 다시 띄운다.
 
 ## 6. 12:30 판단
 
@@ -130,7 +130,7 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 
 - 벤치가 LIFTED 이상을 기록하면 그대로 둔다.
 - IK 경로 자체가 안 되면(벤치 NONE, trace도 APPROACH에서 전부 실패) 경로 A↔B를 바꾼다. `conductor.toml`에 `policy_path`를 쓰고 `runs/conductor_state.json`을 지운 뒤 다시 띄운다.
-- l2 환경이 막혀 infra_fail이 반복되면 conductor가 S5로 간다. 사람은 `[slices]`만 채운다(5절).
+- l2 환경이 막혀 infra_fail이 반복되면 conductor가 S5로 간다(Run 이름은 5절).
 
 ## 7. 최종 평가 (동결 직후, 사람)
 
