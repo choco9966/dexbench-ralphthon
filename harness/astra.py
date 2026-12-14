@@ -91,13 +91,14 @@ def _valid(value: Any, schema: dict) -> bool:
 
 
 def _price() -> tuple[float, float]:
-    """USD per input and output token (set on site; defaults are deliberately high)."""
+    """USD per input and output token: DexBench's own price for gpt-6-astra (``vlm_agent/backend.py``
+    ``PRICE_PER_MTOK``, 10 and 50) unless set on site."""
     return (float(os.environ.get("ASTRA_USD_PER_MTOK_IN", 10)) / 1e6,
-            float(os.environ.get("ASTRA_USD_PER_MTOK_OUT", 40)) / 1e6)
+            float(os.environ.get("ASTRA_USD_PER_MTOK_OUT", 50)) / 1e6)
 
 
 def call_astra(system: str, user: str, images: dict[str, np.ndarray], tools: list[dict], *, run_id: str,
-               ledger: Ledger, model: str | None = None, timeout_s: float = 120, max_output_tokens: int = 800,
+               ledger: Ledger, model: str | None = None, timeout_s: float = 120, max_output_tokens: int = 4000,
                est_usd: float | None = None,
                transport: Callable[[dict, float], dict] | None = None) -> AstraResult:
     model = model or os.environ.get("ASTRA_MODEL", DEFAULT_MODEL)
@@ -107,10 +108,13 @@ def call_astra(system: str, user: str, images: dict[str, np.ndarray], tools: lis
     res_id = ledger.reserve(run_id, estimate)
     if res_id is None:
         return AstraResult(False, None, None, "budget")
+    effort = os.environ.get("ASTRA_REASONING_EFFORT", "low")  # "" or "none": a model without reasoning
     content = [{"type": "input_text", "text": user}]
     content += [{"type": "input_image", "image_url": _png_data_url(img)} for img in images.values()]
     payload = {"model": model, "input": [{"role": "system", "content": system}, {"role": "user", "content": content}],
-               "tools": tools, "tool_choice": "required", "max_output_tokens": max_output_tokens}
+               "tools": tools, "tool_choice": "required", "max_output_tokens": max_output_tokens,
+               # reasoning tokens count against max_output_tokens: too small a cap ends the answer before the call
+               **({"reasoning": {"effort": effort}} if effort not in ("", "none") else {})}
     t0 = time.time()
     try:
         response = (transport or http_transport)(payload, timeout_s)

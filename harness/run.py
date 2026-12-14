@@ -256,9 +256,44 @@ def parse_rows(arena_dir: Path, order: list[str] | None = None) -> list[dict]:
                     success = record.get("success")
                     seen[record.get("replay_source_record_index")] = {
                         "run": run, "index": record.get("replay_source_record_index"),
-                        "success": None if success is None else bool(success)}
+                        "success": None if success is None else bool(success), **bench_outcome(record)}
         rows += list(seen.values())
     return rows
+
+
+L2_STAGES = {"object_lifted": "LIFTED", "package_clear_of_cage": "CLEAR_OF_CAGE",
+             "box_over_conveyor": "OVER_CONVEYOR", "object_settled_on_conveyor": "PLACED"}
+"""l2's progress predicates (``tasks/lift_to_conveyor.py``) in order. LIFTED is a 2 cm rise, not proof of a grasp."""
+
+
+def bench_outcome(record: dict) -> dict:
+    """What the benchmark itself recorded, not what the policy said: ``terminated_by`` ("success", "time_out",
+    "object_dropped", ... joined by "+"), ``bench_stage`` (the furthest l2 stage, or the last predicate name of another
+    task; "NONE" when progress was recorded and nothing was reached) and ``bench_steps`` (first step of each stage).
+    Keys only for what the row has, so rows without these fields (old runs, fixtures) stay as they were."""
+    out: dict[str, Any] = {}
+    term = record.get("terminated_by")
+    if isinstance(term, list):
+        out["terminated_by"] = "+".join(str(t) for t in term) or "none"
+    progress = record.get("progress")
+    if isinstance(progress, dict):
+        steps: dict[str, int] = {}
+        for e in progress.get("events") or []:
+            if not isinstance(e, dict) or e.get("criteria_name") == "success":
+                continue
+            raw = e.get("predicate_name")
+            if not isinstance(raw, str):
+                continue
+            # Arena writes a repr, e.g. "object_lifted(min_height_gain_m=0.02)" or a wrapper around it
+            name = next((stage for fn, stage in L2_STAGES.items() if fn in raw), raw.split("(")[0])
+            if name not in steps:
+                steps[name] = e.get("step")
+        order = list(L2_STAGES.values())
+        known = [n for n in steps if n in order]
+        out["bench_stage"] = (max(known, key=order.index) if known else
+                              (list(steps)[-1] if steps else "NONE"))
+        out["bench_steps"] = steps
+    return out
 
 
 def read_trace(path: Path) -> dict[int, dict]:
@@ -295,14 +330,24 @@ def _with_unrun(rows: list[dict], spec: RunSpec) -> list[dict]:
 
 def failures_markdown(rows: list[dict]) -> str:
     done = [r for r in rows if r.get("success") is not None]
+    bench = Counter((r.get("bench_stage") or "?", r.get("terminated_by") or "?")
+                    for r in done if r["success"] is False and ("bench_stage" in r or "terminated_by" in r))
     fails = Counter((r.get("failure_type") or "unknown", r.get("stage") or "UNKNOWN")
                     for r in done if r["success"] is False)
     lines = [f"successes {sum(1 for r in done if r['success'] is True)} / completed {len(done)} / planned {len(rows)}; "
-             f"not run: {len(rows) - len(done)}", "", "| failure_type | last stage | count |", "|---|---|---|"]
+             f"not run: {len(rows) - len(done)}", ""]
+    if bench:
+        lines += ["Benchmark record (ground truth): furthest stage the box reached and why the episode ended",
+                  "", "| bench_stage | terminated_by | count |", "|---|---|---|"]
+        lines += [f"| {st} | {t} | {n} |" for (st, t), n in bench.most_common()]
+        lines += ["", "Policy self-report (trace; reference only)", ""]
+    lines += ["| failure_type | last stage | count |", "|---|---|---|"]
     lines += [f"| {ft} | {st} | {n} |" for (ft, st), n in fails.most_common()]
-    lines += ["", "| run | index | success | stage | failure_type |", "|---|---|---|---|---|"]
-    lines += [f"| {r.get('run')} | {r.get('index')} | {r.get('success')} | {r.get('stage')} | {r.get('failure_type')} |"
-              for r in rows]
+    lines += ["", "| run | index | success | bench_stage | terminated_by | bench_steps | stage | failure_type |",
+              "|---|---|---|---|---|---|---|---|"]
+    lines += [f"| {r.get('run')} | {r.get('index')} | {r.get('success')} | {r.get('bench_stage')} | "
+              f"{r.get('terminated_by')} | {json.dumps(r.get('bench_steps')) if r.get('bench_steps') else ''} | "
+              f"{r.get('stage')} | {r.get('failure_type')} |" for r in rows]
     return "\n".join(lines) + "\n"
 
 

@@ -135,3 +135,28 @@ def test_array_and_non_finite_arguments_are_checked(tmp_path):
     schema = {"type": "array", "items": {"type": "number"}, "maxItems": 2}
     assert _valid([0.1, 0.2], schema) and not _valid("0.1", schema) and not _valid([1, 2, 3], schema)
     assert not _valid(float("nan"), {"type": "number"}) and not _valid(float("inf"), {"type": "number", "maximum": 1})
+
+
+def test_call_sends_reasoning_effort_and_room_for_it(tmp_path, monkeypatch):
+    from harness.astra import call_astra
+    from harness.budget import Ledger
+    monkeypatch.delenv("ASTRA_REASONING_EFFORT", raising=False)
+    sent = {}
+
+    def transport(payload, timeout_s):
+        sent.update(payload)
+        return {"usage": {"input_tokens": 1, "output_tokens": 1}, "output": []}
+    call_astra("s", "u", {}, [{"type": "function", "name": "f", "parameters": {}}], run_id="r",
+               ledger=Ledger(tmp_path / "l.jsonl"), transport=transport)
+    assert sent["reasoning"] == {"effort": "low"} and sent["max_output_tokens"] >= 4000
+
+
+def test_reasoning_can_be_turned_off(tmp_path, monkeypatch):
+    from harness.astra import call_astra
+    from harness.budget import Ledger
+    monkeypatch.setenv("ASTRA_REASONING_EFFORT", "none")
+    sent = {}
+    call_astra("s", "u", {}, [{"type": "function", "name": "f", "parameters": {}}], run_id="r",
+               ledger=Ledger(tmp_path / "l.jsonl"),
+               transport=lambda p, t: sent.update(p) or {"usage": {}, "output": []})
+    assert "reasoning" not in sent
