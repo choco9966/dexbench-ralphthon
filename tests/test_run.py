@@ -35,6 +35,8 @@ def test_build_argv_server_model(cfg):
     assert "DEXBENCH_POLICY_API_TOKEN" in argv  # name only, value comes from the environment
     assert not any(a.startswith("DEXBENCH_POLICY_API_TOKEN=") for a in argv)
     assert any(a.startswith("DEXBENCH_TRACE_PATH=") and "RID123" in a for a in argv)
+    assert "DEXBENCH_RUN_ID=RID123" in argv
+    assert "ASTRA_LEDGER_PATH=/ws/DexBench/outputs/ours/astra_ledger.jsonl" in argv
     assert argv[argv.index("-w") + 1] == "/ws/DexBench"
     i = argv.index("--model-entry")
     entry = json.loads(argv[i + 1])
@@ -172,3 +174,20 @@ def test_cli_refuses_holdout_without_human_flag(cfg, monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         R.main(["--strategy", "s0-smoke", "--tier", "holdout", "--repo", str(cfg.repo)])
     assert e.value.code != 0
+
+
+def test_run_record_sums_astra_ledger_for_its_run(cfg, monkeypatch):
+    from harness.budget import Ledger
+    import harness.run as RR
+    real_attempt = RR._attempt
+
+    def attempt(spec, cfg_, run_id, sha):
+        led = Ledger(cfg_.host_out_root / "astra_ledger.jsonl")
+        res = led.reserve(run_id, 0.2)
+        led.settle(res, 0.05)
+        led.settle(led.reserve("other-run", 0.2), 0.1)
+        return real_attempt(spec, cfg_, run_id, sha)
+
+    monkeypatch.setattr(RR, "_attempt", attempt)
+    rec = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
+    assert rec.astra_calls == 1 and abs(rec.astra_usd - 0.05) < 1e-9
