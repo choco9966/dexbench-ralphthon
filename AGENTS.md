@@ -103,7 +103,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 `harness.run` 호출은 크래시·infra_fail까지 모두 장부에 한 줄씩 남고 실행 상한에 센다. smoke 결과만으로 best를 바꾸지 않는다. planned=10, completed=10인 dev만 비교한다. smoke 상한을 다 쓰면 dev만 남는다. dev 상한에 닿으면 전략이 끝난다.
 
 ### 7. 커밋·best·되돌리기
-`harness.run`이 실행 직전 허용 경로를 자동 커밋(`run <run_id>`)하므로 너는 커밋하지 않는다. 유효 dev 성공 수가 그 전략의 기존 최고(처음엔 B, 없으면 0)를 넘으면 하네스가 `best/<strategy>` 태그를 단다. 태그를 지우거나 옮기지 않는다. 후보가 best보다 나쁘면 `git checkout best/<strategy> -- policy/`(best가 없으면 시작 ref)로 되돌리고 다음 가설로 간다. 동률이면 더 단순한 쪽을 유지한다.
+`harness.run`이 실행 직전 허용 경로를 자동 커밋(`run <run_id>`)하므로 너는 커밋하지 않는다. 이 전략의 첫 유효 dev는 항상, 그 뒤로는 이 전략의 기존 최고를 넘을 때 하네스가 `best/<strategy>` 태그를 단다(이전 태그는 `best/<strategy>@n`으로 남는다). 시작 기준 B보다 나은지는 conductor가 따로 본다. 태그를 지우거나 옮기지 않는다. 후보가 best보다 나쁘면 `git checkout best/<strategy> -- policy/`(best가 없으면 시작 ref)로 되돌리고 다음 가설로 간다. 동률이면 더 단순한 쪽을 유지한다.
 
 ### 8. 시간
 시각은 Asia/Seoul. 새 실행 전 예상 종료 = 지금 + 행 수 × `sec_per_episode` × 1.2 + 2분. 이것이 전략 마감이나 동결 시각 중 이른 쪽을 넘으면 시작하지 않고 인계한다. 동결 뒤에는 정리·인계만 한다. 25 s 제한은 시뮬레이션 시간이고 벽시계와 다르다.

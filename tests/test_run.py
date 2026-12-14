@@ -269,3 +269,15 @@ def test_strategy_toml_read_from_start_tag(cfg):
 def test_bad_strategy_id_refused(cfg):
     with pytest.raises(ValueError):
         R.load_spec(cfg.repo, "../harness", "smoke")
+
+
+def test_best_tag_first_valid_dev_then_only_on_improvement(cfg, monkeypatch):
+    from tests.conftest import FIXTURES
+    monkeypatch.setenv("FAKE_FIXTURE", str(FIXTURES / "arena_dev10"))
+    first = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "dev"), cfg)
+    assert (first.planned, first.completed, first.successes) == (10, 10, 5)
+    assert git(cfg.repo, "rev-parse", "best/s0-smoke") == first.git_sha
+    (cfg.repo / "policy/v2.py").write_text("V = 2\n")
+    second = R.run_cell(R.load_spec(cfg.repo, "s0-smoke", "dev"), cfg)  # same 5 -> no move
+    assert git(cfg.repo, "rev-parse", "best/s0-smoke") == first.git_sha
+    assert "tagged" not in second.note
