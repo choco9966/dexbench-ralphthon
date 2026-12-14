@@ -693,3 +693,10 @@ def test_rehearsal_freeze_ends_the_day(crepo, monkeypatch):
                        stop=lambda: None)                              # busy with a run the whole time
     assert cond.run_all() == "FREEZE"
     assert json.loads((crepo / "runs/conductor_done.json").read_text())["done"] == {"s1-skills": "FREEZE"}
+
+
+def test_infra_rows_ignore_site_check_runs():
+    lost = [{"success": None, "run": "train_0", "index": i} for i in range(3)]
+    site = dict(rec("s0-smoke", "smoke", 0, rows=lost, status="infra_fail"))
+    ours = dict(rec("s1-skills", "smoke", 0, rows=lost[:1], status="infra_fail"))
+    assert C.infra_rows([site]) == 0 and C.infra_rows([site, ours]) == 1

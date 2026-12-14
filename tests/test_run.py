@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -361,3 +362,53 @@ def test_too_late_ignores_another_days_state_and_prefers_the_state_sec_ep(cfg):
     (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
         {"strategy": "s0-smoke", "sec_per_episode": 600, "deadline_at": "2026-12-15T12:00:00+09:00"}))
     assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 40, tzinfo=KST))  # 2*600*1.2 s + 2 min = 26 min
+
+
+def test_exec_runs_as_the_host_user_and_fresh_skips_the_cache(cfg, monkeypatch):
+    import getpass, os
+    from tests.conftest import FIXTURES
+    monkeypatch.setenv("FAKE_FIXTURE", str(FIXTURES / "arena_smoke_full"))
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
+    argv = R.build_argv(spec, cfg, "rid", "sha")
+    i = argv.index("exec")
+    assert argv[i + 1:i + 5] == ["-u", f"{os.getuid()}:{os.getgid()}", "-e", f"HOME=/home/{getpass.getuser()}"]
+    cfg.exec_user = ""
+    assert "-u" not in R.build_argv(spec, cfg, "rid", "sha")
+    first = R.run_cell(spec, cfg)
+    assert R.run_cell(spec, cfg).note.startswith("cached")
+    again = R.run_cell(spec, cfg, fresh=True)
+    assert again.run_id != first.run_id and not again.note.startswith("cached")
+
+
+def test_kill_in_container_stays_root(cfg, monkeypatch):
+    from harness import run as R
+    calls = []
+    monkeypatch.setattr(R.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    R._kill_in_container(cfg, "rid")
+    assert calls and all("-u" not in argv for argv in calls)
+
+
+def test_builtin_path_runs_dexbench_hold_pose_on_one_row(cfg):
+    import shutil
+    from harness import run as R
+    shutil.copytree(Path(__file__).resolve().parents[1] / "strategies/s0-builtin", cfg.repo / "strategies/s0-builtin")
+    spec = R.load_spec(cfg.repo, "s0-builtin", "smoke")
+    argv = R.build_argv(spec, cfg, "rid", "sha")
+    entry = json.loads(argv[argv.index("--model-entry") + 1])
+    assert entry["policy"] == {"type": R.BUILTIN_HOLD}
+    assert json.loads(argv[argv.index("--slices") + 1]) == {"train_0": [10, 11]}
+    assert R.planned_rows("smoke", spec.path, spec.slices) == 1
+    assert R.TOKEN_ENV not in argv and not any("PYTHONPATH" in a for a in argv)
+    with pytest.raises(ValueError):
+        R.load_spec(cfg.repo, "s0-builtin", "smoke", conf={"path": "sim"})
+
+
+def test_inproc_argv_passes_astra_settings_by_name(cfg, monkeypatch):
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "inproc"\npolicy = "policy.main.Policy"\n')
+    monkeypatch.setenv("ASTRA_USD_PER_MTOK_IN", "12")
+    monkeypatch.setenv("ASTRA_MODEL", "m")
+    argv = R.build_argv(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg, "RID", "sha1")
+    pairs = {argv[i + 1] for i, a in enumerate(argv) if a == "-e"}
+    assert {"ASTRA_USD_PER_MTOK_IN", "ASTRA_MODEL"} <= pairs and "12" not in argv
+    assert sum(p.startswith("ASTRA_LEDGER_PATH") for p in pairs) == 1

@@ -229,8 +229,8 @@ def decide(ctx: Ctx) -> Action:
 
 def infra_rows(records: list[dict], task: str = "l2") -> int:
     """Distinct (run, row) that a run lost to infra_fail (never ran), any tier."""
-    lost = {(r.get("tier"), row.get("run"), row.get("index")) for r in records
-            if r.get("status") == "infra_fail" and r.get("task", "l2") == task
+    lost = {(r.get("tier"), row.get("run"), row.get("index")) for r in records  # S1–S4 only, not site checks
+            if r.get("status") == "infra_fail" and r.get("task", "l2") == task and r.get("strategy") in L2_STRATEGIES
             for row in r.get("rows", []) if row.get("success") is None}
     return len(lost)
 
@@ -365,6 +365,12 @@ class TmuxGoalDriver:
     def stop(self) -> None:
         if self.session:
             self._tmux("kill-session", "-t", self.session)
+
+    def screen(self) -> str:
+        """The session's visible screen, for a site check that failed."""
+        done = subprocess.run([*shlex.split(self.tmux), "capture-pane", "-p", "-t", self.session or ""],
+                              capture_output=True, text=True)
+        return done.stdout
 
 
 class ExecResumeDriver:
@@ -512,6 +518,8 @@ def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | 
     if lock.is_file():  # left by a git killed with the session
         lock.unlink()
         notes.append("removed a stale .git/index.lock")
+    from harness.guard import ensure_identity, restore_ledgers
+    ensure_identity(repo)  # stash and commit below need one
     own = [d for d in OWN if (repo / d).exists()]
     if own:  # unstage first, so files the agent added but never committed are cleaned too
         _git(repo, "reset", "-q", "HEAD", "--", *own, check=False)
@@ -548,7 +556,6 @@ def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | 
             notes.append(f"strategy.toml path set to {want}")
     elif not toml.is_file():
         notes.append(f"no strategies/{strategy}/strategy.toml")
-    from harness.guard import restore_ledgers
     if restore_ledgers(repo):  # an agent committed results/ on its branch: the checkout above deleted the ledger
         notes.append("restored results/ ledgers from their shadow")
     _git(repo, "add", "-A", "--", *[d for d in OWN if (repo / d).exists()], check=False)

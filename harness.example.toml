@@ -1,8 +1,12 @@
-# Copy to harness.toml on site (gitignored). Values here are guesses until checked against the container.
-container = "dexbench"                                   # docker ps name
-repo_in_container = "/workspace/DexBench"                # DexBench checkout inside the container
-host_out_root = "/home/USER/DexBench/outputs/ours"       # host side of the mounted outputs dir
-container_out_root = "/workspace/DexBench/outputs/ours"  # same dir inside the container
+# Copy to harness.toml on site (gitignored). Paths follow DexBench's docker/README.md run command and
+# scripts/site/start_container.sh (the DexBench checkout's outputs/ is mounted at /workspaces/dexbench_arena/outputs).
+container = "dexbench"                                        # docker ps name (start_container.sh --name)
+repo_in_container = "/workspaces/dexbench_arena"              # the image's DexBench source
+host_out_root = "/home/USER/DexBench/outputs/ours"            # host side: <DexBench checkout>/outputs/ours
+container_out_root = "/workspaces/dexbench_arena/outputs/ours"  # the same dir inside the container
 docker_bin = "docker"
-server_host = "127.0.0.1"                                # path B: where the container reaches the host server
+server_host = "127.0.0.1"          # path B: where the container reaches the host server (--network host)
 server_port = 5899
+# exec_user = ""                   # docker exec -u; default = this host user's uid:gid ("" = the image's root)
+# exec_home = "/home/USER"         # HOME for docker exec; default /home/<host user>
+# server_bind_host = "0.0.0.0"     # only for a bridge-network container (then server_host = the docker0 address)

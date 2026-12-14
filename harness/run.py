@@ -43,6 +43,7 @@ PILOT_ROWS = 20   # a registered Astra model's pilot: v1 rows [0, 10) of each Ru
 TOKEN_ENV = "DEXBENCH_POLICY_API_TOKEN"
 TOKEN_PLACEHOLDER = "${oc.env:DEXBENCH_POLICY_API_TOKEN,null}"
 SERVER_CLIENT = "dexbench_arena_cosmos.policy.cosmos3_joint_policy.Cosmos3JointPolicy"
+BUILTIN_HOLD = "dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"  # DexBench's own baseline, none of our code
 INPROC_ADAPTER = "policy.inproc.InprocPolicy"  # runs spec.policy ("module:Class") in the benchmark process
 ASTRA_LEDGER = "astra_ledger.jsonl"   # under the mounted outputs root, shared by host and container
 STAGES = ("APPROACH", "GRASP", "LIFT_VERIFY", "EXTRACT", "TRANSFER", "LOWER", "SETTLE")
@@ -63,6 +64,18 @@ class HarnessConfig:
     server_port: int = 5899
     version: str = "v1"
     progress_every_s: float = 60.0
+    exec_user: str | None = None      # docker exec -u; None = this host user's uid:gid, "" = as the image's default
+    exec_home: str | None = None      # HOME for docker exec; None = /home/<host user> (the entrypoint's user)
+    server_bind_host: str | None = None   # path B server's bind address; None = server_host
+
+    def exec_opts(self) -> list[str]:
+        """``docker exec`` options so the benchmark runs as the user the image's entrypoint created (files it writes
+        on the mounts stay the host user's, Kit's caches go to that user's HOME)."""
+        user = f"{os.getuid()}:{os.getgid()}" if self.exec_user is None else self.exec_user
+        if not user:
+            return []
+        import getpass
+        return ["-u", user, "-e", f"HOME={self.exec_home or '/home/' + getpass.getuser()}"]
 
     @property
     def results_dir(self) -> Path:
@@ -79,7 +92,7 @@ class RunSpec:
     task: str
     cell: str
     tier: str
-    path: Literal["server", "inproc", "registered"]
+    path: Literal["server", "inproc", "registered", "builtin"]
     policy: str | None                 # module:Class of a kit ServedPolicy (both paths)
     registered_model: str | None
     flags: Mapping[str, Any]
@@ -126,6 +139,8 @@ def load_spec(repo: Path, strategy: str, tier: str, task: str = "l2", cell: str 
         raise ValueError(f"no tier {tier!r}")
     conf = conf if conf is not None else _strategy_toml(repo, strategy)
     path = conf["path"]
+    if path not in ("server", "inproc", "registered", "builtin"):
+        raise ValueError(f"path {path!r} in strategy.toml: server, inproc, registered or builtin")
     if path == "registered":
         if tier not in HIDDEN_TIERS:
             raise ValueError("a registered pilot model replays the holdout rows: run it only as holdout/full")
@@ -167,6 +182,8 @@ def model_entry(spec: RunSpec, cfg: HarnessConfig) -> dict | None:
     if spec.path == "server":
         policy = {"type": SERVER_CLIENT, "remote_url": f"http://{cfg.server_host}:{cfg.server_port}",
                   "remote_api_token": TOKEN_PLACEHOLDER, "policy_device": "cpu"}
+    elif spec.path == "builtin":
+        policy = {"type": BUILTIN_HOLD}
     else:
         policy = {"type": INPROC_ADAPTER, "served": spec.policy, "policy_device": "cpu"}
     return {"key": model_key(spec), "label": model_key(spec), "note": f"strategy {spec.strategy}", "policy": policy}
@@ -196,6 +213,8 @@ def build_argv(spec: RunSpec, cfg: HarnessConfig, run_id: str, git_sha: str, att
         env += ["-e", TOKEN_ENV]
     if _wants_astra(spec) and spec.path != "server" and os.environ.get("OPENAI_API_KEY"):
         env += ["-e", "OPENAI_API_KEY"]
+    if spec.path != "server":  # path B's server gets these through server_env; names only, values from the env
+        env += [a for k in sorted(os.environ) if k.startswith("ASTRA_") and k != "ASTRA_LEDGER_PATH" for a in ("-e", k)]
     bench = ["scripts/evaluation/run_benchmark_cell.py", "--task", spec.task, "--cell", spec.cell,
              "--model", model_key(spec), "--version", cfg.version]
     entry = model_entry(spec, cfg)
@@ -213,7 +232,8 @@ def build_argv(spec: RunSpec, cfg: HarnessConfig, run_id: str, git_sha: str, att
                    + shlex.join(bench)]
     else:
         command = ["/isaac-sim/python.sh", *bench]
-    return [*shlex.split(cfg.docker_bin), "exec", *env, "-w", cfg.repo_in_container, cfg.container, *command]
+    return [*shlex.split(cfg.docker_bin), "exec", *cfg.exec_opts(), *env, "-w", cfg.repo_in_container, cfg.container,
+            *command]
 
 
 def parse_rows(arena_dir: Path, order: list[str] | None = None) -> list[dict]:
@@ -325,7 +345,7 @@ class _Server:
             token_file.touch(mode=0o600)
             token_file.write_text(token)
             argv = [cfg.python_bin, "-m", "dexbench_policy_server", "--policy", spec.policy,
-                    "--port", str(cfg.server_port), "--host", cfg.server_host, "--token-file", str(token_file)]
+                    "--port", str(cfg.server_port), "--host", cfg.server_bind_host or cfg.server_host, "--token-file", str(token_file)]
             log.parent.mkdir(parents=True, exist_ok=True)
             self.log = open(log, "w")
             self.proc = subprocess.Popen(argv, cwd=cfg.repo, stdout=self.log, stderr=subprocess.STDOUT, env=env)
@@ -416,7 +436,8 @@ def _prepare_code(cfg: HarnessConfig, sha: str) -> None:
     subprocess.run(["tar", "-x", "-C", str(code)], input=archive, check=True)
 
 
-def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
+def run_cell(spec: RunSpec, cfg: HarnessConfig, fresh: bool = False) -> RunRecord:
+    """One evaluation. ``fresh`` runs it even when the same strategy, tier and commit already have an ok record."""
     allowed = guard.allowed_paths(spec.strategy)
     run_id = now_kst().strftime("%Y%m%d-%H%M%S") + f"-{secrets.token_hex(2)}-{spec.strategy}-{spec.tier}"
     run_dir = cfg.runs_dir / run_id
@@ -430,7 +451,7 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
         undone = guard.revert_outside(cfg.repo, allowed)
         sha = guard.snapshot(cfg.repo, allowed, f"run {run_id}")
         key = run_key(spec, sha)
-        cached = _cached(cfg, spec.tier, key)
+        cached = None if fresh else _cached(cfg, spec.tier, key)
         if cached:
             shutil.rmtree(run_dir, ignore_errors=True)
             active.unlink(missing_ok=True)
@@ -521,11 +542,12 @@ def config_from_env(repo: Path) -> HarnessConfig:
     conf = tomllib.loads((repo / "harness.toml").read_text()) if (repo / "harness.toml").is_file() else {}
     get = lambda k, d=None: conf.get(k, os.environ.get(f"HARNESS_{k.upper()}", d))  # noqa: E731
     return HarnessConfig(repo=repo, container=get("container", "dexbench"),
-                         repo_in_container=get("repo_in_container", "/workspace/DexBench"),
+                         repo_in_container=get("repo_in_container", "/workspaces/dexbench_arena"),
                          host_out_root=Path(get("host_out_root", str(repo / "outputs"))),
-                         container_out_root=get("container_out_root", "/workspace/DexBench/outputs/ours"),
+                         container_out_root=get("container_out_root", "/workspaces/dexbench_arena/outputs/ours"),
                          docker_bin=get("docker_bin", "docker"), server_host=get("server_host", "127.0.0.1"),
-                         server_port=int(get("server_port", 5899)))
+                         server_port=int(get("server_port", 5899)), exec_user=get("exec_user"),
+                         exec_home=get("exec_home"), server_bind_host=get("server_bind_host"))
 
 
 def too_late(repo: Path, spec: RunSpec, now: datetime | None = None) -> str | None:
@@ -560,6 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--task", default="l2")
     p.add_argument("--repo", type=Path, default=Path.cwd())
     p.add_argument("--i-am-human", action="store_true", help="required for holdout and full")
+    p.add_argument("--fresh", action="store_true", help="run even if this commit already has an ok record (site checks)")
     args = p.parse_args(argv)
     if args.tier in HIDDEN_TIERS and not args.i_am_human:
         p.error(f"--tier {args.tier} is for the final evaluation by a person (--i-am-human)")
@@ -574,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
             return 3
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
     signal.signal(signal.SIGHUP, lambda *_: STOP.set())  # its terminal (the agent's session) went away
-    rec = run_cell(spec, config_from_env(args.repo))
+    rec = run_cell(spec, config_from_env(args.repo), fresh=args.fresh)
     hidden = rec.tier in HIDDEN_TIERS
     print(json.dumps({k: getattr(rec, k) for k in ("run_id", "status", "planned", "completed", "successes", "note")}
                      if not hidden else {"run_id": rec.run_id, "status": rec.status}, ensure_ascii=False))
