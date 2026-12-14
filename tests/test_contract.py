@@ -119,3 +119,12 @@ def test_kit_server_roundtrip(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_rehearsal_clock_shift(monkeypatch):
+    from datetime import timedelta
+    from harness.clock import now_kst
+    monkeypatch.delenv("DEXBENCH_REHEARSAL_SHIFT_MIN", raising=False)
+    real = now_kst()
+    monkeypatch.setenv("DEXBENCH_REHEARSAL_SHIFT_MIN", "180")
+    assert abs((real - now_kst()) - timedelta(minutes=180)) < timedelta(seconds=5)
