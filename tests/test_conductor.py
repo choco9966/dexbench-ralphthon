@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import sqlite3
 import subprocess
@@ -808,3 +809,76 @@ def test_drivers_pass_the_plans_reasoning_effort_only_when_set(monkeypatch, tmp_
     C.ExecResumeDriver(tmp_path, "m", popen=P).start("s1-skills", "g")
     assert "model_reasoning_effort=high" in started[0] and not any("model_reasoning_effort" in a for a in started[1])
     assert C.Plan(order=[], model="m").effort is None
+
+
+# ---------- unattended-readiness review (Gemini, 2026-12-14), each checked against the code ----------
+
+def test_exec_driver_treats_freeze_now_as_urgent(tmp_path):
+    class P:
+        def __init__(self, argv, **kw):
+            self.terminated = False
+
+        def poll(self):
+            return None if not self.terminated else 0
+
+        def terminate(self):
+            self.terminated = True
+
+    d = C.ExecResumeDriver(tmp_path, "m", popen=P)
+    d.start("s1-skills", "g")
+    freeze = (Path(__file__).parents[1] / "prompts/steers/freeze.md").read_text().split()[0:2]
+    d.steer(" ".join(freeze) + " now")
+    assert d.proc.terminated
+
+
+def test_repeated_failure_ignores_unknown_and_does_not_tell_the_agent_to_quit():
+    def ctx(records):
+        return C.Ctx(now=DAY, strategy="s1-skills", goal_status="active", records=records, B=None, target=4,
+                     box_end=DAY + timedelta(hours=1), freeze_at=DAY + timedelta(hours=3),
+                     hard_stop=DAY + timedelta(hours=4), astra_committed_usd=0, idle_min=0, evaluating=True)
+    unknown = [{"success": False, "failure_type": None}] * 2
+    a, b = rec("s1-skills", "smoke", 0, rows=unknown, run_id="a"), rec("s1-skills", "smoke", 0, rows=unknown, run_id="b")
+    assert C.decide(ctx([a, b])).kind == "WAIT"
+    slip = [{"success": False, "failure_type": "grasp_slip"}] * 2
+    a, b = rec("s1-skills", "smoke", 0, rows=slip, run_id="a"), rec("s1-skills", "smoke", 0, rows=slip, run_id="b")
+    assert C.decide(ctx([a, b])).steer == "repeated_failure"
+    text = (Path(__file__).parents[1] / "prompts/steers/repeated_failure.md").read_text()
+    assert "STALLED" not in text
+
+
+def test_idle_watches_policy_tests_too(crepo):
+    cond, t = make(crepo, FakeDriver([]))
+    cond.activity = DAY - timedelta(hours=1)
+    (crepo / "tests/policy").mkdir(parents=True, exist_ok=True)
+    f = crepo / "tests/policy/test_new.py"
+    f.write_text("x\n")
+    os.utime(f, (DAY.timestamp(), DAY.timestamp()))
+    assert cond._idle_min("s1-skills") < 1
+
+
+def test_astra_and_h1_strategies_get_slower_episode_estimates():
+    assert C.sec_ep_for("s4-perception", 100) == 150        # S4 inherits S3's code with the astra flag on
+    assert C.sec_ep_for("s5-h1-planb", 100) == pytest.approx(220)         # h1's cap is 55 s against l2's 25 s
+    assert C.sec_ep_for("s2-verifier", 100) == 100
+
+
+def test_s2_entry_counts_grasp_failures_from_the_benchmark():
+    """S1 has no verifier, so its trace says unknown; the benchmark shows where the box stopped."""
+    freeze = DAY.replace(hour=14, minute=0)
+    rows = [{"success": True, "bench_stage": "PLACED"}] * 3 + \
+        [{"success": False, "bench_stage": "LIFTED", "failure_type": None}] * 4 + \
+        [{"success": False, "bench_stage": "OVER_CONVEYOR", "failure_type": None}] * 3
+    assert C.entry_check("s2-verifier", [rec("s1-skills", "dev", 3, rows=rows)], {}, DAY, freeze, 60, False)[0]
+    placed_wrong = [{"success": True, "bench_stage": "PLACED"}] * 3 + \
+        [{"success": False, "bench_stage": "OVER_CONVEYOR", "failure_type": "grasp_miss"}] * 7
+    ok, why = C.entry_check("s2-verifier", [rec("s1-skills", "dev", 3, rows=placed_wrong)], {}, DAY, freeze, 60, False)
+    assert not ok and "grasp" in why
+
+
+def test_fallback_base_is_the_latest_ok_run_when_no_dev_was_valid():
+    smoke = dict(rec("s1-skills", "smoke", 0), git_sha="aaa", run_id="s1")
+    later = dict(rec("s1-skills", "smoke", 1), git_sha="bbb", run_id="s2")
+    lost = dict(rec("s1-skills", "smoke", 0, status="infra_fail"), git_sha="ccc", run_id="s3")
+    other = dict(rec("s3-astra-recovery", "smoke", 0), git_sha="ddd", run_id="s4")
+    assert C.fallback_base([smoke, later, lost, other], ["s1-skills"]) == "bbb"
+    assert C.fallback_base([lost], ["s1-skills"]) is None

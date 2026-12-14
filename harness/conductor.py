@@ -73,7 +73,9 @@ def target_for(strategy: str, B: int | None) -> int:
 
 
 def sec_ep_for(strategy: str, sec_ep: float) -> float:
-    return sec_ep * 1.5 if strategy == "s3-astra-recovery" else sec_ep
+    """Seconds per episode for a strategy's estimates: Astra calls slow S3 and S4 (S4 inherits S3's code with the
+    astra flag), h1's time limit is 55 s against l2's 25 s."""
+    return sec_ep * {"s3-astra-recovery": 1.5, "s4-perception": 1.5, "s5-h1-planb": 2.2}.get(strategy, 1.0)
 
 
 def run_minutes(rows: int, sec_ep: float) -> float:
@@ -144,6 +146,26 @@ def failure_counts(rec: dict) -> dict[str, int]:
             ft = row.get("failure_type") or "unknown"
             counts[ft] = counts.get(ft, 0) + 1
     return counts
+
+
+def grasp_failures(rec: dict) -> int:
+    """Failed rows where the grip was the problem: the benchmark saw the box never clear the cage (NONE or LIFTED
+    only); rows without a benchmark stage (old runs) count the policy's grasp-family failure types."""
+    n = 0
+    for row in rec.get("rows", []):
+        if row.get("success") is not False:
+            continue
+        if row.get("bench_stage") is not None:
+            n += row["bench_stage"] in ("NONE", "LIFTED")
+        else:
+            n += (row.get("failure_type") or "unknown") in GRASP_FAILURES
+    return n
+
+
+def fallback_base(records: list[dict], strategies: list[str]) -> str | None:
+    """No valid dev to inherit: the code of the latest ok run of ``strategies`` (its commit), not the bare root."""
+    runs = [r for r in records if r.get("strategy") in strategies and r.get("status") == "ok" and r.get("git_sha")]
+    return runs[-1]["git_sha"] if runs else None
 
 
 def most_common_failure(rec: dict) -> str | None:
@@ -225,7 +247,7 @@ def decide(ctx: Ctx) -> Action:
     if len(ctx.records) >= 2:
         a, b = ctx.records[-2], ctx.records[-1]
         ft = most_common_failure(b)
-        if ft and ft == most_common_failure(a) and b.get("successes", 0) <= a.get("successes", 0):
+        if ft and ft != "unknown" and ft == most_common_failure(a) and b.get("successes", 0) <= a.get("successes", 0):
             key = f"{ctx.strategy}:repeat:{b['run_id']}"
             if key not in ctx.sent:
                 return Action("STEER", f"repeated {ft}", "repeated_failure", key)
@@ -275,8 +297,7 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
             return False, "S1 never lifted the box (benchmark LIFTED; old rows: trace past GRASP)"
         s1_dev = [r for r in records if r.get("strategy") == "s1-skills" and valid_dev(r)]
         if s1_dev:
-            counts = failure_counts(s1_dev[-1])
-            n = sum(counts.get(f, 0) for f in GRASP_FAILURES)
+            n = grasp_failures(s1_dev[-1])
             if n < 2:
                 return False, f"latest S1 dev has {n} grasp-family failures (< 2)"
     if strategy == "s3-astra-recovery":
@@ -373,8 +394,8 @@ class TmuxGoalDriver:
         found = self.store.latest_since(self.started_ms)
         if found:
             self.thread = found[0]
-            if found[1] in ("active", "paused") and USAGE_LIMIT in self._capture():
-                return "usage_limited"  # unverified whether the TUI marks the goal row itself
+            if found[1] != "complete" and USAGE_LIMIT in self._capture():
+                return "usage_limited"  # unverified whether the TUI marks the goal row itself (or says blocked)
             return found[1]
         if USAGE_LIMIT in self._capture():
             return "usage_limited"
@@ -416,7 +437,7 @@ class ExecResumeDriver:
     HANDOFF.md (newer than the start) exists. A HANDOFF or FREEZE steer stops the running exec so it is delivered
     at once. Status: complete with a new HANDOFF.md, blocked after one resume without it and with nothing queued."""
 
-    URGENT = ("[STEER: HANDOFF_REQUIRED]", "[STEER: FREEZE]")
+    URGENT = ("[STEER: HANDOFF_REQUIRED]", "[STEER: FREEZE_NOW]")
 
     def __init__(self, repo: Path, model: str, codex: str = "codex", popen: Callable = subprocess.Popen,
                  effort: str | None = None):
@@ -768,6 +789,12 @@ class Conductor:
             if text:
                 self.handoffs[strategy] = parse_handoff(text) or {}
 
+    def _alert(self, text: str) -> None:
+        """Append to runs/ALERT (the agent writes there too; never overwrite its lines)."""
+        (self.repo / "runs").mkdir(exist_ok=True)
+        with open(self.repo / "runs" / "ALERT", "a") as f:
+            f.write(text)
+
     def log(self, text: str) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         with self.log_path.open("a") as f:
@@ -809,7 +836,8 @@ class Conductor:
         return self.base_freeze
 
     def _idle_min(self, strategy: str) -> float:
-        paths = [self.repo / "policy", self.repo / "strategies" / strategy, self.repo / "results" / "dev.jsonl"]
+        paths = [self.repo / "policy", self.repo / "tests" / "policy", self.repo / "strategies" / strategy,
+                 self.repo / "results" / "dev.jsonl"]
         latest = self.activity.timestamp()
         for p in paths:
             for f in ([p] if p.is_file() else p.rglob("*") if p.is_dir() else []):
@@ -847,12 +875,17 @@ class Conductor:
             if ok and strategy == "s5-h1-planb":
                 ok, why = self.preflight(strategy)
                 if not ok:
-                    (self.repo / "runs" / "ALERT").write_text(f"{self.now()} S5 h1 preflight failed: {why}\n")
+                    self._alert(f"{self.now()} S5 h1 preflight failed: {why}\n")
             if not ok:
                 self.log(f"{strategy}: SKIPPED ({why})")
                 return "SKIPPED"
         B, src = best_of(records, INHERITS.get(strategy, []))
         baseline_ref = f"best/{src}" if src and _tag_exists(self.repo, f"best/{src}") else None
+        if baseline_ref is None and not resume:
+            sha = fallback_base(records, INHERITS.get(strategy, []))
+            if sha and _ref_exists(self.repo, sha):
+                baseline_ref = sha[:12]
+                self.log(f"{strategy}: no valid dev to inherit; starting from the latest ok run's code {baseline_ref}")
         if resume:
             start, box_end = datetime.fromisoformat(state["started_at"]), datetime.fromisoformat(state["deadline_at"])
             before_n = int(state.get("ledger_lines_before", 0))
@@ -862,14 +895,14 @@ class Conductor:
                 note = prepare_branch(self.repo, strategy, baseline_ref or self.root, self.plan.policy_path,
                                       root_ref=self.root, known=tuple(self._done()))
             except subprocess.CalledProcessError as error:
-                (self.repo / "runs" / "ALERT").write_text(f"{self.now()} {strategy}: branch setup failed: "
+                self._alert(f"{self.now()} {strategy}: branch setup failed: "
                                                           f"{error.stderr or error}\n")
                 self.log(f"{strategy}: SKIPPED (branch setup failed)")
                 return "SKIPPED"
             if note:
                 self.log(f"{strategy}: {note}")
                 if "stashed" in note:
-                    (self.repo / "runs" / "ALERT").write_text(f"{self.now()} {strategy}: {note}\n")
+                    self._alert(f"{self.now()} {strategy}: {note}\n")
             start = self.now()
             box_end = min(start + time_box(strategy, self.plan.sec_per_episode),
                           last_end(strategy, self.freeze, self.plan.sec_per_episode, self.plan.astra_ok))
@@ -930,7 +963,7 @@ class Conductor:
                       astra_committed_usd=spent + reserved, idle_min=idle, evaluating=evaluating, sent=self.sent,
                       sec_ep=self.plan.sec_per_episode)
             action = decide(ctx)
-            if paused >= 2 and f"{strategy}:resume" not in self.sent:
+            if paused >= 2 and action.kind == "WAIT" and f"{strategy}:resume" not in self.sent:
                 action = Action("STEER", "goal paused", "resume", f"{strategy}:resume")
             if action.kind == "HANDOFF" and outcome is None:
                 outcome = action.reason
@@ -962,7 +995,7 @@ class Conductor:
                     self.log(f"{strategy}: stopped run {stopped} ({action.kind})")
                 driver.stop()
                 if action.kind == "HALT":
-                    (self.repo / "runs" / "ALERT").write_text(f"{now} Codex usage limit during {strategy}\n")
+                    self._alert(f"{now} Codex usage limit during {strategy}\n")
                 fallback = {"ROUTE_BLOCKED": "BLOCKED", "HALT": "USAGE_LIMIT", "STOP_ALL": "TIME_LIMIT",
                             "FREEZE_DONE": "TIME_LIMIT"}.get(action.kind)
                 if status == "budget_limited":

@@ -1,1 +1,1 @@
-[STEER: REPEATED_FAILURE] 최근 두 실행에서 가장 많은 실패가 같은 {{failure_type}}(단계 {{stage}})이고 성공 수가 늘지 않았다. 근거: {{evidence}}. 이미 시도한 수정: {{attempted}}. 같은 가설에서 값만 조금씩 바꾸지 말고, 최근 프레임을 보고 기존과 다른 원인 가설 하나를 골라라. 남은 smoke로 그것을 확인하고, 새 가설이 없으면 outcome=STALLED로 인계하라.
+[STEER: REPEATED_FAILURE] 최근 두 실행에서 가장 많은 실패가 같은 {{failure_type}}(단계 {{stage}})이고 성공 수가 늘지 않았다. 근거: {{evidence}}. 이미 시도한 수정: {{attempted}}. 같은 가설에서 값만 조금씩 바꾸지 말고, 최근 프레임을 보고 기존과 다른 원인 가설 하나를 골라라. 남은 smoke(다 썼으면 dev)로 그것을 확인하라. 이 알림만으로 전략을 끝내지 마라(끝내는 것은 실행 상한·시간·목표 달성, AGENTS.md 11절).
