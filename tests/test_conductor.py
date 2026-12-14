@@ -527,3 +527,79 @@ def test_steer_best_ignores_a_later_invalid_dev():
               "deadline_kst": "12:00", "freeze_at_kst": "14:00", "blocker_evidence": "x"}
     vals = C.steer_values(values, "s2-verifier", [good, bad], C.Action("STEER"), DAY, DAY, DAY, 0, (0, 0), "none")
     assert vals["best_successes"] == 5 and vals["delta"] == "-1"
+
+
+# ---------- Gemini re-review fixes ----------
+
+def _resume_state(crepo, **extra):
+    (crepo / "runs").mkdir(exist_ok=True)
+    (crepo / "runs/conductor_state.json").write_text(json.dumps(
+        {"date": "2026-12-15", "strategy": "s1-skills", "started_at": DAY.isoformat(),
+         "deadline_at": (DAY + timedelta(minutes=45)).isoformat(), "ledger_lines_before": 0,
+         "sent": ["s1-skills:handoff"], **extra}))
+
+
+class ReattachDriver(FakeDriver):
+    def reattach(self, strategy, goal, started_ms):
+        return True
+
+
+def test_restart_into_a_new_session_resends_steers_and_kills_an_orphan_benchmark(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    _resume_state(crepo)
+    (crepo / "runs/active_eval.json").write_text(json.dumps({"pid": 999999, "run_id": "R9", "strategy": "s1-skills"}))
+    stopped = []
+    d = FakeDriver(["active", "complete"])
+    t = [DAY + timedelta(minutes=50)]   # past the box: a handoff is due
+    cond = C.Conductor(crepo, C.Plan(order=["s1-skills"], model="m", sec_per_episode=60, poll_s=0, astra_ok=True),
+                       lambda: d, now=lambda: t[0], sleep=lambda _: t.__setitem__(0, t[0] + timedelta(minutes=1)),
+                       evaluating=lambda s: False, stop=lambda: stopped.append(1) or "R9")
+    cond.run_strategy("s1-skills")
+    assert stopped and d.goal                                         # the orphan was stopped before the goal
+    assert any(s.startswith("[STEER: HANDOFF") for s in d.steers)    # the new session gets the handoff steer
+
+
+def test_reattach_keeps_the_handoff_clock(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    _resume_state(crepo, handoff_at=(DAY + timedelta(minutes=46)).isoformat())
+    d = ReattachDriver([])
+    t = [DAY + timedelta(minutes=50)]
+    cond = C.Conductor(crepo, C.Plan(order=["s1-skills"], model="m", sec_per_episode=60, poll_s=0, astra_ok=True),
+                       lambda: d, now=lambda: t[0], sleep=lambda _: t.__setitem__(0, t[0] + timedelta(minutes=1)),
+                       evaluating=lambda s: False, stop=lambda: None)
+    assert cond.run_strategy("s1-skills") == "NEXT" and d.steers == [] and d.goal is None   # timed out, no resend
+
+
+def test_halt_and_skipped_are_not_recorded_as_done(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    d = FakeDriver(["usage_limited"])
+    cond, _ = make(crepo, d, plan=C.Plan(order=["s1-skills", "s2-verifier"], model="m", sec_per_episode=60,
+                                         poll_s=0, astra_ok=True))
+    assert cond.run_all() == "HALT"
+    assert "s1-skills" not in json.loads((crepo / "runs/conductor_done.json").read_text())["done"]
+
+
+def test_prepare_branch_drops_staged_agent_files_and_a_fresh_lock(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    (crepo / "tests/policy").mkdir(parents=True, exist_ok=True)
+    (crepo / "tests/policy/test_new.py").write_text("x\n")          # untracked dir the agent made
+    (crepo / "policy/new.py").write_text("staged\n")
+    git(crepo, "add", "policy/new.py")
+    (crepo / ".git/index.lock").write_text("")                        # fresh: a git killed with the session
+    note = C.prepare_branch(crepo, "s1-skills", "main", root_ref="main", lock_wait_s=0)
+    assert "stashed" not in note and "index.lock" in note
+    assert not (crepo / "policy/new.py").exists() and not (crepo / "tests/policy/test_new.py").exists()
+    assert git(crepo, "rev-parse", "--abbrev-ref", "HEAD").strip() == "strategy/s1-skills"
+
+
+def test_s5_preflight_follows_the_gate_path_and_stages_code_for_path_a(crepo, monkeypatch, cfg):
+    _gitenv(monkeypatch)
+    git(crepo, "checkout", "-q", "-b", "strategy/s5-h1-planb")
+    (crepo / "strategies/s5-h1-planb").mkdir(parents=True)
+    (crepo / "strategies/s5-h1-planb/strategy.toml").write_text('path = "server"\npolicy = "policy.h1.main:Policy"\n')
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "s5"); git(crepo, "checkout", "-q", "main")
+    sha = git(crepo, "rev-parse", "strategy/s5-h1-planb").strip()
+    ok, why = C.h1_preflight(crepo, cfg, "A")
+    assert ok, why
+    assert (cfg.host_out_root / "code" / sha / "policy").is_dir()
+    assert "PYTHONPATH" in (cfg.repo.parent / "docker.log").read_text()

@@ -49,3 +49,20 @@
 | R8 | 세션을 먼저 닫으면 평가 marker의 pid가 죽어 컨테이너 안 벤치가 남음 | 평가를 먼저 멈추고 그다음 세션을 닫음. SIGHUP도 중지 신호로 받음 |
 | R9 | steer의 `best_successes`가 마지막 기록이 무효 dev일 때 틀림 | 마지막 실행을 뺀 유효 dev의 최댓값 |
 | R10 | `too_late`가 conductor.toml의 `sec_per_episode`를 모름. 새로 clone한 저장소에는 `strategy/*`가 없음 | state에 `sec_per_episode`를 저장. `origin/strategy/<id>`로 대체 |
+
+## Gemini 교차 검수 (a754a5f, agy plan 모드)
+
+Gemini는 R2·R3·R5·R6·R8·R9·R10이 맞게 고쳐졌다고 봤고, R1·R4·R7은 일부만 고쳐졌다고 봤다. 새로 나온 6건은 코드에서 직접 확인했다.
+
+| # | 지적 | 판단 | 반영 |
+|---|---|---|---|
+| G1 | 재시작하면 `sent`는 복원되는데 `handoff_at`은 복원되지 않음. HANDOFF·FREEZE steer가 다시 가지 않고 3·5분 시간 초과도 걸리지 않아 14:30까지 멈춤 | 맞음 | `handoff_at`을 state에 저장함. 세션에 다시 붙은 경우에만 `sent`와 `handoff_at`을 복원하고, 새 세션이면 steer를 처음부터 다시 보냄 |
+| G2 | 다시 붙지 못한 경우, 호스트 pid가 죽어 있으면 `evaluating`이 False라 컨테이너 안 벤치가 그대로 남음 | 맞음 | 목표를 보내기 전에 `active_eval.json`이 있으면 무조건 `stop()` 호출(`stop_eval`은 pid가 죽어 있어도 컨테이너 안에서 kill) |
+| G3 | HALT와 S5 사전 점검 SKIPPED가 done에 저장돼, RUNBOOK대로 다시 띄워도 영구히 건너뜀 | 맞음 | HALT와 SKIPPED는 done에 기록하지 않음. 재시작하면 HALT는 이어서 하고 SKIPPED는 다시 검사함 |
+| G4 | 세션 kill 직후 생긴 `index.lock`(120초 미만)이 남으면 이후 전략이 모두 연달아 SKIPPED | 맞음(드묾) | 최대 30초 기다린 뒤 지우고 노트에 남김. 이때 conductor 말고 git을 쓰는 주체는 없음 |
+| G5a | 에이전트가 스테이징한 새 파일이 OWN 정리를 빠져나가 하네스 수정으로 오인돼 stash됨 | 맞음 | 먼저 `reset HEAD -- OWN`, 이어서 HEAD에 있는 경로만 checkout, 그다음 clean |
+| G5b | OWN 밖의 추적 안 되는 파일과 root 브랜치 핫픽스가 충돌하면 checkout 실패 | 기각 | `results/`가 추적도 무시도 안 되는 상태라 `stash -u`를 쓰면 장부가 숨겨짐. 실패하면 이미 SKIPPED + ALERT로 사람이 보게 되어 있음 |
+| G6 | `h1_preflight`가 관문 경로(`policy_path`)를 따르지 않음. 경로 A인데 코드 복사본이 없음 | 맞음 | toml의 `path`를 관문 결과로 바꿈. 경로 A면 S5 ref로 `_prepare_code`. 시험용 가짜 docker가 `sh -c` 형식을 읽도록 함 |
+| 부수 | S5의 steer `B`가 l2 점수 | 맞음 | S5는 `B = None`. 코드 기반(`best/<src>`)은 그대로 둠 |
+
+`uv run pytest`: 128 passed.
