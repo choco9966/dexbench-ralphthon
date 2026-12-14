@@ -141,7 +141,8 @@ def test_entry_conditions():
         {"success": False, "failure_type": "approach_miss"}] * 3 + [{"success": False, "failure_type": "grasp_slip"}] * 2)
     assert C.entry_check("s4-perception", [pos], {}, DAY, freeze, 60, True)[0]
     assert not C.entry_check("s5-h1-planb", [pos], {}, DAY, freeze, 60, True)[0]
-    assert C.entry_check("s5-h1-planb", [], {"s1-skills": {"blocker": "l2_env"}}, DAY, freeze, 60, True)[0]
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None}])
+    assert C.entry_check("s5-h1-planb", [lost], {"s1-skills": {"blocker": "l2_env"}}, DAY, freeze, 60, True)[0]
 
 
 # ---------- drivers ----------
@@ -360,7 +361,8 @@ def test_entry_l2_env_s1_gates_s3_share_and_infra_rows():
     freeze = DAY.replace(hour=14, minute=0)
     grasped = rec("s1-skills", "smoke", 0, rows=[{"success": False, "stage": "LIFT_VERIFY", "failure_type": "lift_fail"}] * 2)
     broken = {"s1-skills": {"blocker": "l2_env"}}
-    assert not C.entry_check("s3-astra-recovery", [grasped], broken, DAY, freeze, 60, True)[0]
+    one_lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None}])
+    assert not C.entry_check("s3-astra-recovery", [grasped, one_lost], broken, DAY, freeze, 60, True)[0]
     assert not C.entry_check("s1-skills", [], {}, DAY, freeze, 60, True, "UNKNOWN")[0]
     assert C.entry_check("s1-skills", [], {}, DAY, freeze, 60, True, "B")[0]
     # 12:50 with sec_ep 120: S3's share (15 + 2*6.8 + 27*... min) is reserved, so S2 cannot start; S3 can
@@ -718,3 +720,16 @@ def test_bench_summary_counts_benchmark_records_only():
                     {"success": False, "stage": "GRASP"}, {"success": True, "bench_stage": "PLACED"}]}
     assert C.bench_summary(rec) == "LIFTED/object_dropped 2"
     assert C.bench_summary({"rows": [{"success": False, "stage": "GRASP"}]}) == "none"
+
+
+def test_l2_env_claim_needs_an_infra_fail_row_in_the_ledger():
+    """An agent's ``blocker: l2_env`` alone (a rehearsal agent wrote it after one ok smoke) must not skip S2–S4."""
+    freeze = DAY.replace(hour=14, minute=0)
+    claim = {"s1-skills": {"blocker": "l2_env"}}
+    grasped = rec("s1-skills", "smoke", 0, rows=[{"success": False, "bench_stage": "LIFTED"}] * 2)
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail", rows=[{"run": "train_0", "index": 10, "success": None}])
+    assert C.entry_check("s3-astra-recovery", [grasped], claim, DAY, freeze, 60, True)[0]
+    assert not C.entry_check("s5-h1-planb", [grasped], claim, DAY, freeze, 60, True)[0]
+    ok, why = C.entry_check("s3-astra-recovery", [grasped, lost], claim, DAY, freeze, 60, True)
+    assert not ok and "l2 environment" in why
+    assert C.entry_check("s5-h1-planb", [grasped, lost], claim, DAY, freeze, 60, True)[0]

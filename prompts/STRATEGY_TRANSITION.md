@@ -20,7 +20,7 @@
 
 ## P1 목표 상태
 TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDriver는 "프로세스 종료 + HANDOFF.md 존재 → complete, 종료했는데 HANDOFF 없음 → 재개 1회 후 blocked".
-- complete → HANDOFF.md의 `outcome` 읽기(P7). 어떤 HANDOFF든 `blocker: l2_env`면 남은 l2 전략(S2–S4)은 P6에서 SKIPPED, S5 검토. 아니면 다음 전략.
+- complete → HANDOFF.md의 `outcome` 읽기(P7). 어떤 HANDOFF든 `blocker: l2_env`이고 장부에 S1–S4의 infra_fail 행이 1개 이상이면 남은 l2 전략(S2–S4)은 P6에서 SKIPPED, S5 검토(장부 근거 없는 주장은 무시). 아니면 다음 전략.
 - blocked → complete+BLOCKED와 같게 처리.
 - usage_limited → 새 목표를 만들지 않고 정지, `runs/ALERT` 기록(사람 필요).
 - budget_limited → 다음 전략.
@@ -48,7 +48,7 @@ TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDri
 - S2: S1 실행 기록 중 GRASP 단계 `ok`가 한 번이라도 있음. S1에 유효 dev가 있으면 그 최신 것에서 grasp_miss+grasp_slip+lift_fail ≥ 2(고칠 파지 실패가 있어야 함).
 - S3: S1 또는 S2 기록에 GRASP `ok`가 있음, Astra 관문 G5 통과.
 - S4: 최신 유효 dev에서 approach_miss+grasp_miss+place_off_conveyor ≥ 3이고 이 묶음이 가장 많은 실패.
-- S5: infra_fail로 못 돈 l2 행이 서로 다른 행으로 2개 이상(tier 무관), 또는 어떤 전략의 HANDOFF가 `blocker: l2_env`. 목표를 보내기 전에 conductor가 h1 사전 점검(`run_benchmark_cell.py --task h1 --prepare_only`)을 하고, 실패하면 SKIPPED + `runs/ALERT`. (h1 smoke 1행은 S5 에이전트의 첫 smoke가 맡는다.)
+- S5: infra_fail로 못 돈 l2 행이 서로 다른 행으로 2개 이상(tier 무관), 또는 어떤 전략의 HANDOFF가 `blocker: l2_env`이고 infra_fail 행이 1개 이상. 목표를 보내기 전에 conductor가 h1 사전 점검(`run_benchmark_cell.py --task h1 --prepare_only`)을 하고, 실패하면 SKIPPED + `runs/ALERT`. (h1 smoke 1행은 S5 에이전트의 첫 smoke가 맡는다.)
 - S6: /goal 전략이 아니다. 공식 Astra 등록 모델은 pilot 20행(= 우리 holdout 행)만 돌 수 있어 Codex가 보면 안 된다. 최종 평가 단계에서 사람이 `harness.queue`(holdout, `--i-am-human`)로 시간 상자 안에서만 돌리고, 끝난 에피소드만 발표 비교에 쓴다.
 
 ## P7 인계 확인 (최대 3분)

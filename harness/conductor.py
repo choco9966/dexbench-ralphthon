@@ -244,6 +244,13 @@ def infra_rows(records: list[dict], task: str = "l2") -> int:
     return len(lost)
 
 
+def l2_env_broken(records: list[dict], handoffs: dict[str, dict]) -> bool:
+    """A handoff's ``blocker: l2_env`` counts only with the ledger behind it: at least one l2 row lost to
+    infra_fail in S1–S4. The agent's word alone (it may just dislike what it sees) would skip S2–S4."""
+    claimed = any((h or {}).get("blocker") == "l2_env" for h in handoffs.values())
+    return claimed and infra_rows(records) >= 1
+
+
 def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], now: datetime,
                 freeze: datetime, sec_ep: float, astra_ok: bool, policy_path: str | None = None) -> tuple[bool, str]:
     """P6 entry conditions and P5 'enough time for 10 min + one smoke' before the strategy's last end."""
@@ -252,8 +259,8 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
         return False, "not enough time before freeze (or S3's share)"
     if strategy == "s1-skills" and policy_path is not None and policy_path not in ("A", "B"):
         return False, "gates G2/G3 passed for neither policy path"
-    if strategy in L2_STRATEGIES[1:] and any((h or {}).get("blocker") == "l2_env" for h in handoffs.values()):
-        return False, "a handoff says the l2 environment is broken"
+    if strategy in L2_STRATEGIES[1:] and l2_env_broken(records, handoffs):
+        return False, "a handoff says the l2 environment is broken and the ledger has infra_fail rows"
     if strategy == "s2-verifier":
         if not grasp_ok_seen(records, ["s1-skills"]):
             return False, "S1 never lifted the box (benchmark LIFTED; old rows: trace past GRASP)"
@@ -282,8 +289,7 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
         if pos < 3 or pos < other:
             return False, f"position failures {pos} (other max {other})"
     if strategy == "s5-h1-planb":
-        blocked = any((h or {}).get("blocker") == "l2_env" for h in handoffs.values())
-        if not blocked and infra_rows(records) < 2:
+        if not l2_env_broken(records, handoffs) and infra_rows(records) < 2:
             return False, "l2 environment not shown broken"
     return True, ""
 
