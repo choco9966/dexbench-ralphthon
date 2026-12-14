@@ -9,11 +9,12 @@
 
 가짜 벤치(`fakebench/bench.py`, 커밋하지 않음)는 실제로 정책을 불러 에피소드마다 `predict`를 돌리고 출력 모양을 검사한다. 성공 여부와 벤치 단계는 코드 해시로 정해진다.
 
-## 저녁에 확인할 것
+## 요약 (저녁 확인용)
 
-1. 아래 "리허설 3차" 절: S1이 HANDOFF로 끝나고 S2로 넘어갔는지.
-2. "남은 위험" 절: 현장 첫 30분에 사람이 볼 항목.
-3. `uv run pytest` 결과.
+- **무인 이어 달리기:** 리허설 3차에서 확인했다. 사람 손 없이 S1 → HANDOFF → S2 → HANDOFF까지 15분 만에 이어졌다. 상한·목표에 따른 인계 지시가 나왔고, 기준 정책 상속과 태그도 맞았다.
+- **목표문·규칙:** Astra(실행자)·Gemini 검토와 Opus 검수 두 번을 거쳤다. 확인된 지적은 모두 고쳤다. 남은 BLOCKING은 없다.
+- **현장에서만 확인할 것:** 아래 "남은 위험" 절. 첫 30분에 사람이 본다.
+- `uv run pytest`: 182 passed.
 
 ## 리허설 1차 (12:43, 전 전략, exec 드라이버)
 
@@ -51,7 +52,23 @@ Opus 검수를 두 번 거쳤고 BLOCKING은 없었다. 그 뒤 squash로 머지
 
 ## 리허설 3차 (16:20, S1→S2, exec 드라이버, 가상 시각 10:45)
 
-(결과 대기)
+**첫 시도.** S1은 1분 만에 TIME_LIMIT으로 인계했다. 하네스 시계는 10:45로 당겨 두었는데 에이전트가 시스템 `date`(16:20)를 읽어 마감과 동결이 모두 지났다고 판단했다. 에이전트는 규칙대로 움직였다. conductor도 S1이 상자를 든 적이 없다며 S2를 건너뛰었는데, 이것도 맞는 판단이다. 현장에서는 시계를 당기지 않으므로 생기지 않는 일이다. 그래도 에이전트와 하네스가 같은 시계를 보도록 `uv run python -m harness.clock`을 만들었다. 이 명령은 지금 시각과 함께 마감·동결까지 남은 분을 보여 준다. AGENTS 8절도 이 명령을 쓰라고 고쳤다.
+
+**다시 돌린 결과(16:22–16:38, 가상 10:45–11:01).**
+
+| 가상 시각 | conductor | 에이전트 |
+|---|---|---|
+| 10:45 | S1 목표 전송(B=UNKNOWN, 목표 4) | `harness.clock`으로 시각 확인 → 관측 기록 정책 → smoke 2 → dev 1/10 |
+| 10:49 | DEV_RESULT | 가설 하나(접근 팔꿈치 굽힘)만 바꿔 EXPERIMENTS.md에 기록 → smoke → dev 2/10, `best/s1-skills` |
+| 10:51 | HANDOFF_REQUIRED(EXHAUSTED, dev 2/2) | HANDOFF(YAML 완비, 단계별 실패, 다음 후보) → complete |
+| 10:53 | S1 NEXT → S2 진입 확인(벤치 LIFTED 이상 있음) → `best/s1-skills` 정책으로 시작, B=2, 목표 4 | 검증기·재파지 + tests/policy 시험 → smoke → dev 3/10 |
+| 10:57 | DEV_RESULT | smoke → dev 4/10, `best/s2-verifier` |
+| 10:59 | HANDOFF_REQUIRED(TARGET_MET) | HANDOFF(판정별 건수, 재파지 0회라 성공 증가를 재파지 효과로 보지 않음) → complete |
+| 11:01 | S2 NEXT, 종료 | |
+
+- 잘못된 HALT·SKIP·STALLED는 없었다. 장부 9줄이 모두 ok였고, 실행 상한도 지켰다(S1 smoke 3·dev 2, S2 smoke 2·dev 2).
+- S2 에이전트가 `runs/ALERT`에 "S1 프레임이 없어 실제 프레임 검증을 못 했다"고 남겼다(AGENTS.md 79행: 불확실하면 ALERT 한 줄 남기고 계속). 가짜 벤치가 영상을 만들지 않아서다. 다만 하네스는 프레임이 없을 때 이유를 남기지 않았다. 이제 `runs/<id>/frames_error.txt`에 "no frames: …"를 쓴다.
+- 결과의 성공 수는 가짜 벤치의 해시 값이라 의미가 없다. 이 리허설로 확인한 것은 흐름이다.
 
 ## 실행자 검토 (Astra, 다시)
 

@@ -531,7 +531,8 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig, fresh: bool = False) -> RunRecor
             note = note or f"{completed} of {len(rows)} rows ran"
         if spec.tier not in HIDDEN_TIERS:
             try:
-                run_frames(out_h / "arena", run_dir / "frames")
+                if not run_frames(out_h / "arena", run_dir / "frames"):  # say why runs/<id>/frames is missing
+                    (run_dir / "frames_error.txt").write_text("no frames: no readable *.mp4 under the arena output")
             except Exception as error:  # frames are a convenience; never fail a run over them
                 (run_dir / "frames_error.txt").write_text(repr(error))
     except Exception as error:  # anything unexpected still leaves a ledger line
