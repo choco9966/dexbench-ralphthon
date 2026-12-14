@@ -229,8 +229,8 @@ def decide(ctx: Ctx) -> Action:
 
 def infra_rows(records: list[dict], task: str = "l2") -> int:
     """Distinct (run, row) that a run lost to infra_fail (never ran), any tier."""
-    lost = {(r.get("tier"), row.get("run"), row.get("index")) for r in records
-            if r.get("status") == "infra_fail" and r.get("task", "l2") == task
+    lost = {(r.get("tier"), row.get("run"), row.get("index")) for r in records  # S1–S4 only, not site checks
+            if r.get("status") == "infra_fail" and r.get("task", "l2") == task and r.get("strategy") in L2_STRATEGIES
             for row in r.get("rows", []) if row.get("success") is None}
     return len(lost)
 

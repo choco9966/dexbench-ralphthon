@@ -41,7 +41,7 @@
 | 09:40 | P5 시뮬레이터 | (a) `import dexbench_arena; dexbench_arena.register_components()` (b) **`/opt/dexbench-smoke-simulation.py … --presets newton`**(l2가 쓰는 백엔드). physx는 시간이 남을 때만 | (a) 0 (b) 0 + `SIMULATION_GPU_SMOKE=` | (a) 이미지·PYTHONPATH (b) 드라이버·RTX → 운영진 |
 | 10:00 | P6 l2 셀 | (a) `run_benchmark_cell --task l2 --cell train --prepare_only` (b) `harness.run --strategy s0-builtin --tier smoke --fresh`: 내장 HoldPose(우리 정책 코드 없음)로 train_0 1행 | (a) 0 (b) 1행 완료, 프레임 있음 | (a) 고정 행 (b) 장면·자산·카메라. 둘 다 통과했는데 G2가 실패하면 우리 정책 경로 문제 |
 | 10:10 | G1 | 기존 | | |
-| 10:15 | G2 / G3 | 경로 B / 경로 A S0 2행(fresh). `sec_per_episode`는 G2, 없으면 G3 | 기존 + 프레임 간 분산 > 0 | 10:30이 넘으면 통과한 경로 하나로 출발 |
+| 10:15 | G2 / G3 | 경로 B / 경로 A S0 2행(fresh). `sec_per_episode`는 G2, 없으면 G3 | 기존 + 프레임 안 픽셀 표준편차 ≥ 2 | 10:30이 넘으면 통과한 경로 하나로 출발 |
 | 10:25 | G4 | G5가 통과했을 때만 | | 실패하면 `astra_ok = false` |
 | 10:30 | G6 에이전트 고리 | `tmux -L dexbench kill-server` 후 conductor와 같은 방식으로 Codex를 띄워 `/goal`: "`harness.run --strategy s0-smoke --tier smoke --fresh` 1회, 결과 줄 보고, `strategies/s0-smoke/HANDOFF.md` 작성, 완료" | 장부 줄 +1, goal complete(또는 exec 드라이버에서 새 HANDOFF), 10분 이내 | 5분 안에 tmux가 안 되면 `driver = "exec"`로 한 번 더. 실패하면 `capture-pane`을 보고 사람이 판단 |
 | 10:45 | conductor | RUNBOOK 5절 | | |
@@ -50,7 +50,7 @@
 
 ## 3. 구현 과제 (이슈 1개, 브랜치 `harness/site-bringup`, #28 위에 쌓음, 순서대로)
 
-- **T1 exec 환경**: `HarnessConfig.exec_user`(기본 호스트 `uid:gid`, 빈 문자열이면 끔)·`exec_home`(기본 `/home/<user>`)·`server_bind_host`(기본 = `server_host`). `build_argv`와 G1의 exec에 `-u`·`-e HOME=`를 넣고, `_kill_in_container`는 root 그대로. `harness.example.toml`은 `/workspaces/dexbench_arena` 기준. `run_cell(fresh=)` + `harness.run --fresh`. `infra_rows`는 S1–S4 기록만 셈. onsite: 관문은 fresh, G4는 G5 통과 시에만, `sec_per_episode`는 G2 없으면 G3, 프레임 간 분산 검사. 시험: argv, fresh, infra_rows, G4 생략, G3 대체.
+- **T1 exec 환경**: `HarnessConfig.exec_user`(기본 호스트 `uid:gid`, 빈 문자열이면 끔)·`exec_home`(기본 `/home/<user>`)·`server_bind_host`(기본 = `server_host`). `build_argv`와 G1의 exec에 `-u`·`-e HOME=`를 넣고, `_kill_in_container`는 root 그대로. `harness.example.toml`은 `/workspaces/dexbench_arena` 기준. `run_cell(fresh=)` + `harness.run --fresh`. `infra_rows`는 S1–S4 기록만 셈. onsite: 관문은 fresh, G4는 G5 통과 시에만, `sec_per_episode`는 G2 없으면 G3, 프레임 대비(픽셀 표준편차) 검사. 시험: argv, fresh, infra_rows, G4 생략, G3 대체.
 - **T2 `scripts/site/start_container.sh <image> <dexbench_dir>`**: 위 P4. `--dry-run`은 docker 명령만 출력. 같은 이름의 컨테이너가 이미 돌면 이미지·마운트를 비교해, 같으면 그대로 두고 다르면 exit 1. 시험: `--dry-run` 출력, 가짜 docker로 재사용·불일치.
 - **T5 `s0-builtin`과 경로 `builtin`**: `strategies/s0-builtin/strategy.toml`(`path = "builtin"`, smoke 1행). `model_entry`의 policy = `{"type": "dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"}`. 시험: argv의 `--model-entry`.
 - **T6 G6**: `harness/onsite.py`의 `g6(repo, plan_model, driver)`와 `prompts/goals/g6-smoke.md`. 장부 줄 증가 + complete를 기다림(제한 10분). 실패하면 `capture-pane` 꼬리를 결과에 넣음. 시험: 가짜 드라이버(성공·시간 초과).

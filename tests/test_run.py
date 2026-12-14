@@ -361,3 +361,28 @@ def test_too_late_ignores_another_days_state_and_prefers_the_state_sec_ep(cfg):
     (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
         {"strategy": "s0-smoke", "sec_per_episode": 600, "deadline_at": "2026-12-15T12:00:00+09:00"}))
     assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 40, tzinfo=KST))  # 2*600*1.2 s + 2 min = 26 min
+
+
+def test_exec_runs_as_the_host_user_and_fresh_skips_the_cache(cfg, monkeypatch):
+    import getpass, os
+    from tests.conftest import FIXTURES
+    monkeypatch.setenv("FAKE_FIXTURE", str(FIXTURES / "arena_smoke_full"))
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
+    argv = R.build_argv(spec, cfg, "rid", "sha")
+    i = argv.index("exec")
+    assert argv[i + 1:i + 5] == ["-u", f"{os.getuid()}:{os.getgid()}", "-e", f"HOME=/home/{getpass.getuser()}"]
+    cfg.exec_user = ""
+    assert "-u" not in R.build_argv(spec, cfg, "rid", "sha")
+    first = R.run_cell(spec, cfg)
+    assert R.run_cell(spec, cfg).note.startswith("cached")
+    again = R.run_cell(spec, cfg, fresh=True)
+    assert again.run_id != first.run_id and not again.note.startswith("cached")
+
+
+def test_kill_in_container_stays_root(cfg, monkeypatch):
+    from harness import run as R
+    calls = []
+    monkeypatch.setattr(R.subprocess, "run", lambda argv, **kw: calls.append(argv))
+    monkeypatch.setattr(R.time, "sleep", lambda s: None)
+    R._kill_in_container(cfg, "rid")
+    assert calls and all("-u" not in argv for argv in calls)

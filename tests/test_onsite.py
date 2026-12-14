@@ -33,7 +33,7 @@ def test_all_gates_pass_and_report_feeds_the_conductor(cfg):
         rid = f"r-{strategy}"
         frames = cfg.runs_dir / rid / "frames"
         frames.mkdir(parents=True)
-        Image.fromarray(np.full((8, 8, 3), 90, np.uint8)).save(frames / "a.png")
+        Image.fromarray(np.tile(np.array([60, 120], np.uint8), (8, 4))[..., None].repeat(3, 2)).save(frames / "a.png")
         return _rec(rid)
     report = O.check(cfg, ["G1", "G2", "G3", "G4", "G5"], run=run, sh=_sh(), transport=_ok_transport)
     assert all(g["pass"] for g in report["gates"].values())
@@ -61,3 +61,36 @@ def test_gates_are_kept_across_calls_and_a_crash_is_a_failure(cfg):
     report = O.check(cfg, ["G4"], run=run)
     assert set(report["gates"]) == {"G1", "G4"} and not report["gates"]["G1"]["pass"]
     assert "docker down" in report["gates"]["G4"]["error"]
+
+
+def _frames(cfg, rid, img):
+    frames = cfg.runs_dir / rid / "frames"
+    frames.mkdir(parents=True)
+    Image.fromarray(img).save(frames / "a.png")
+
+
+def test_a_uniform_render_fails_g2(cfg):
+    def run(strategy):
+        _frames(cfg, f"r-{strategy}", np.full((8, 8, 3), 90, np.uint8))   # lit but blank
+        return _rec(f"r-{strategy}")
+    report = O.check(cfg, ["G2"], run=run)
+    assert not report["gates"]["G2"]["pass"] and report["gates"]["G2"]["contrast"] == 0.0
+
+
+def test_g4_is_skipped_when_astra_failed_and_g3_gives_sec_ep_without_g2(cfg):
+    def run(strategy):
+        _frames(cfg, f"r-{strategy}", np.zeros((8, 8, 3), np.uint8))       # G2 fails on black frames
+        return _rec(f"r-{strategy}", wall_s=320.0)
+    called = []
+    report = O.check(cfg, ["G2", "G3", "G5", "G4"], run=lambda s: called.append(s) or run(s),
+                     transport=lambda payload, timeout: {"output": [], "usage": {}})
+    assert report["gates"]["G4"].get("skipped") and "s0-slow" not in called
+    assert report["sec_per_episode"] == 100.0 and report["policy_path"] == "A"   # (320 - 120) / 2, from G3
+
+
+def test_site_gates_run_fresh(cfg, monkeypatch):
+    seen = []
+    monkeypatch.setattr(O, "run_cell", lambda spec, c, fresh=False: seen.append(fresh) or _rec("r"))
+    monkeypatch.setattr(O, "load_spec", lambda repo, strategy, tier: object())
+    O.check(cfg, ["G3"])
+    assert seen == [True]
