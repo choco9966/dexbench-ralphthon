@@ -94,7 +94,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 ### 4. 정책 인터페이스와 단계 기록
 출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다.
-정책은 환경변수 `DEXBENCH_TRACE_PATH`가 가리키는 파일에 한 줄 JSON을 덧붙인다: `{"stage": S, "event": "enter"|"ok"|"fail", "failure_type": F|null, "t": 시뮬레이션 초}`. `S` ∈ APPROACH, GRASP, LIFT_VERIFY, EXTRACT, TRANSFER, LOWER, SETTLE. `F` ∈ approach_miss, grasp_miss, grasp_slip, lift_fail, extract_collision, transfer_drop, place_off_conveyor, place_tilt, timeout, unknown. 하네스는 이것으로 `failures.md`와 전환 판단을 만든다.
+정책은 환경변수 `DEXBENCH_TRACE_PATH`가 가리키는 파일에 한 줄 JSON을 덧붙인다: `{"episode": N, "stage": S, "event": "enter"|"ok"|"fail", "failure_type": F|null, "t": 시뮬레이션 초}`. `N`은 이 실행에서 정책이 시작한 에피소드 순번(0부터, 경로 A는 `reset()`마다, 경로 B는 새 에피소드를 감지할 때마다 +1)이고, 하네스는 N번째 에피소드를 실행 순서상 N번째 결과 행에 붙인다. `episode`가 없는 줄은 버려진다. `S` ∈ APPROACH, GRASP, LIFT_VERIFY, EXTRACT, TRANSFER, LOWER, SETTLE. `F` ∈ approach_miss, grasp_miss, grasp_slip, lift_fail, extract_collision, transfer_drop, place_off_conveyor, place_tilt, timeout, unknown. 하네스는 이것으로 `failures.md`와 전환 판단을 만든다. 설정 플래그는 환경변수 `DEXBENCH_STRATEGY_FLAGS`(JSON)로 읽는다. `strategy.toml`은 conductor가 시작할 때 `start/<id>` 태그로 고정하므로 고쳐도 실행에 반영되지 않는다.
 
 ### 5. 실험 루프
 최근 결과 확인 → 가장 먼저 실패한 단계의 원인 하나 선택 → 가설과 예상 효과를 EXPERIMENTS.md에 기록 → 최소 변경 → `uv run pytest` → smoke → `runs/<run_id>/frames/*.png` 확인(이미지 보기 도구가 안 되면 failures.md만) → 시간이 되면 dev → 같은 행에서 best와 비교 → 유지/되돌림 → 종료 조건 확인. 한 후보에 독립 가설 여러 개를 섞지 않는다. 평가는 `uv run python -m harness.run --strategy <현재 ID> --tier smoke|dev`로만 하고 동시에 두 개를 돌리지 않는다.

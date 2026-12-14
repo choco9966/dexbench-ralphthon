@@ -1,47 +1,85 @@
-"""Keep an agent's edits inside the allowed paths and snapshot them before each run."""
+"""Keep an agent's edits inside the allowed paths, snapshot them before each run, and protect the ledgers.
+
+Everything is decided against ``HEAD`` (not the index the agent can stage into): the index is reset, paths outside
+the allowed ones are restored from ``HEAD`` or removed, symlinks are refused, and only allowed paths are committed.
+"""
 
 from __future__ import annotations
 
+import os
+import re
+import shutil
 import subprocess
 from pathlib import Path
+
+HARNESS_OWNED = ("results/",)
+"""Written by the harness itself; protected by :func:`restore_ledgers` instead of being reverted."""
+STRATEGY_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout
 
 
+def check_strategy(strategy: str) -> str:
+    if not STRATEGY_ID.match(strategy) or ".." in strategy:
+        raise ValueError(f"not a strategy id: {strategy!r}")
+    return strategy
+
+
 def allowed_paths(strategy: str) -> tuple[str, ...]:
-    return ("policy/", "tests/policy/", f"strategies/{strategy}/")
+    return ("policy/", "tests/policy/", f"strategies/{check_strategy(strategy)}/")
+
+
+def head_files(repo: Path) -> set[str]:
+    return set(filter(None, _git(repo, "ls-tree", "-r", "--name-only", "-z", "HEAD").split("\0")))
 
 
 def changed_paths(repo: Path) -> list[str]:
-    """Tracked changes and untracked files (gitignored ones excluded), relative to the repo."""
-    out = _git(repo, "status", "--porcelain", "--untracked-files=all", "-z")
-    paths = []
-    for entry in filter(None, out.split("\0")):
-        paths.append(entry[3:])
+    """Every path git reports as changed (both sides of a rename), untracked files included, ignored excluded."""
+    tokens = _git(repo, "status", "--porcelain", "--untracked-files=all", "-z").split("\0")
+    paths, i = [], 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if not entry:
+            continue
+        status, path = entry[:2], entry[3:]
+        paths.append(path)
+        if "R" in status or "C" in status:  # the source path follows as its own token
+            paths.append(tokens[i])
+            i += 1
     return paths
 
 
-HARNESS_OWNED = ("results/",)
-"""Written by the harness itself; protected by :func:`restore_ledgers` instead of being reverted."""
+def _remove(path: Path) -> None:
+    if path.is_symlink() or path.is_file():
+        path.unlink(missing_ok=True)
+    elif path.is_dir():
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def revert_outside(repo: Path, allowed: tuple[str, ...]) -> list[str]:
-    """Undo every change outside ``allowed`` (and outside :data:`HARNESS_OWNED`): restore tracked files, delete
-    untracked ones. Returns what it undid."""
+    """Unstage everything, then restore from HEAD (or remove) every changed path outside ``allowed`` and outside
+    :data:`HARNESS_OWNED`, and remove symlinks anywhere in ``allowed``. Returns what it undid."""
     undone = restore_ledgers(repo)
-    tracked = set(filter(None, _git(repo, "ls-files", "-z").split("\0")))
-    for path in changed_paths(repo):
-        if path.startswith(allowed) or path.startswith(HARNESS_OWNED):
+    _git(repo, "reset", "-q")
+    in_head = head_files(repo)
+    for path in dict.fromkeys(changed_paths(repo)):
+        if path.startswith(HARNESS_OWNED):
             continue
-        if path in tracked:
+        if path.startswith(allowed):
+            if (repo / path).is_symlink():
+                _remove(repo / path)
+                undone.append(path + " (symlink)")
+            continue
+        if path in in_head:
             _git(repo, "checkout", "HEAD", "--", path)
         else:
-            (repo / path).unlink(missing_ok=True)
+            _remove(repo / path)
         undone.append(path)
     if undone:
-        log = repo / "runs" / "guard.log"
+        log = state_dir(repo) / "guard.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a") as f:
             f.write("reverted: " + " ".join(undone) + "\n")
@@ -50,37 +88,53 @@ def revert_outside(repo: Path, allowed: tuple[str, ...]) -> list[str]:
 
 def snapshot(repo: Path, allowed: tuple[str, ...], message: str) -> str:
     """Commit what changed inside ``allowed`` (nothing else) and return HEAD."""
-    if changed_paths(repo):
-        _git(repo, "add", "-A", "--", *allowed_existing(repo, allowed))
+    in_head = head_files(repo)
+    present = [p for p in allowed if (repo / p).exists() or any(f.startswith(p) for f in in_head)]
+    if present:
+        _git(repo, "add", "-A", "--", *present)
         if _git(repo, "diff", "--cached", "--name-only").strip():
-            _git(repo, "commit", "-q", "-m", message)
+            _git(repo, "commit", "-q", "--no-verify", "-m", message)
     return _git(repo, "rev-parse", "HEAD").strip()
 
 
-def allowed_existing(repo: Path, allowed: tuple[str, ...]) -> list[str]:
-    return [p for p in allowed if (repo / p).exists()]
+def state_dir(repo: Path) -> Path:
+    """Harness state kept outside the repo (shadow ledgers, guard log), out of the agent's working tree."""
+    return Path(os.environ.get("HARNESS_STATE_DIR") or repo.resolve().parent / f".{repo.resolve().name}-harness")
 
 
 def _shadow(repo: Path, ledger: Path) -> Path:
-    return repo / "runs" / "ledger_shadow" / ledger.name
+    return state_dir(repo) / "ledger_shadow" / ledger.name
+
+
+def _atomic_write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        path.unlink()
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
 
 
 def append_ledger(repo: Path, ledger: Path, line: str) -> None:
-    """Append to a ledger and to its shadow copy under ``runs/`` (outside git, outside the agent's allowed paths)."""
-    for path in (ledger, _shadow(repo, ledger)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a") as f:
-            f.write(line + "\n")
+    """Append one line to a ledger and its shadow (the shadow is first seeded from an existing ledger)."""
+    shadow = _shadow(repo, ledger)
+    if not shadow.exists() and ledger.is_file() and not ledger.is_symlink():
+        _atomic_write(shadow, ledger.read_bytes())
+    data = (shadow.read_bytes() if shadow.exists() else b"") + (line + "\n").encode()
+    _atomic_write(shadow, data)
+    _atomic_write(ledger, data)
 
 
 def restore_ledgers(repo: Path) -> list[str]:
-    """Put back any ledger whose content differs from its shadow (an agent edited the results)."""
+    """Put back any ledger whose content differs from its shadow (an agent edited, replaced or linked it)."""
     restored = []
-    shadow_dir = repo / "runs" / "ledger_shadow"
+    shadow_dir = state_dir(repo) / "ledger_shadow"
     for shadow in sorted(shadow_dir.glob("*.jsonl")) if shadow_dir.is_dir() else []:
         ledger = repo / "results" / shadow.name
-        if not ledger.is_file() or ledger.read_bytes() != shadow.read_bytes():
-            ledger.parent.mkdir(parents=True, exist_ok=True)
-            ledger.write_bytes(shadow.read_bytes())
+        if ledger.is_symlink() or not ledger.is_file() or ledger.read_bytes() != shadow.read_bytes():
+            _atomic_write(ledger, shadow.read_bytes())
             restored.append(f"results/{shadow.name}")
     return restored

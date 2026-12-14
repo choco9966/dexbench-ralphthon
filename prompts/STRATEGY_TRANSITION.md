@@ -5,7 +5,7 @@
 ## 정의
 - **유효 dev**: tier=dev, planned=10, completed=10.
 - **B**: 시작 기준. S2=`best/s1-skills`의 dev 성공 수, S3=`best/s1-skills`·`best/s2-verifier` 중 큰 것, S4=전체 l2 best. 기록이 없으면 B=0, baseline_ref=시작 커밋.
-- **target**: S1 6, S2 `min(10,max(B+1,min(8,B+2)))`, S3 `min(10,max(B+1,min(9,B+2)))`, S4 `min(10,B+2)`, S5 3, S6 없음(진단). B=10이면 S2–S4는 보내지 않고 SKIPPED.
+- **target**: S1 6, S2 `min(10,max(B+1,min(8,B+2)))`, S3 `min(10,max(B+1,min(9,B+2)))`, S4 `min(10,B+2)`, S5 3. B=10이면 S2–S4는 보내지 않고 SKIPPED.
 - **sec_ep**: `runs/onsite/report.json`의 `sec_per_episode`. smoke 시간 = 2·sec_ep·1.2+2분, dev 시간 = 10·sec_ep·1.2+2분.
 - **시각**: final_eval_end 15:05. final_rows = 20(holdout), full 60이 들어가면 80. freeze_at = min(14:00, 15:05 − final_rows·sec_ep·1.2 − 10분). hard_stop = 14:30.
 
@@ -25,7 +25,7 @@ TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDri
 - active → P2–P5 감시.
 
 ## P2 목표 달성
-유효 dev의 successes ≥ target → `handoff`(TARGET_MET). S6은 smoke 1회 기록이 생기면 `handoff`.
+유효 dev의 successes ≥ target → `handoff`(TARGET_MET). 
 
 ## P3 성능 정체·상한
 - 이 전략의 유효 dev 2회가 모두 B 이하 → `handoff`(STALLED).
@@ -37,7 +37,7 @@ TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDri
 - 평가 중에는 출력이 없다는 것만으로 판단하지 않는다(harness.run이 시간 초과를 처리).
 
 ## P5 시간 상자
-- 기본 분: S1 40, S2 35, S3 70, S4 30, S5 40, S6 15. 실제 상자 = max(기본, 10분 + smoke 시간 + dev 시간). 단 S3 몫(10분 + smoke + dev)은 freeze_at 앞에 항상 남긴다: S1·S2의 마감은 freeze_at − S3 몫을 넘지 않는다.
+- 기본 분: S1 40, S2 35, S3 70, S4 30, S5 40. 실제 상자 = max(기본, 10분 + smoke 시간 + dev 시간). 단 S3 몫(10분 + smoke + dev)은 freeze_at 앞에 항상 남긴다: S1·S2의 마감은 freeze_at − S3 몫을 넘지 않는다.
 - 상자 소진 → `handoff`(TIME_LIMIT). 남은 시간이 10분 + smoke 시간보다 짧으면 목표를 보내지 않고 SKIPPED.
 
 ## P6 진입 조건 (안 맞으면 목표를 보내지 않고 장부에 SKIPPED)
@@ -46,7 +46,7 @@ TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDri
 - S3: S1 또는 S2 실행 기록 존재, Astra 관문 G5 통과.
 - S4: 최신 유효 dev에서 approach_miss+grasp_miss+place_off_conveyor ≥ 3이고 이 묶음이 가장 많은 실패.
 - S5: l2 infra_fail이 서로 다른 행에서 2회 이상(tier 무관), 또는 어떤 전략의 HANDOFF가 `blocker: l2_env`.
-- S6: 남은 시간 ≥ S6 상자, Astra 정산+예약 < $40.
+- S6: /goal 전략이 아니다. 공식 Astra 등록 모델은 pilot 20행(= 우리 holdout 행)만 돌 수 있어 Codex가 보면 안 된다. 최종 평가 단계에서 사람이 `harness.queue`(holdout, `--i-am-human`)로 시간 상자 안에서만 돌리고, 끝난 에피소드만 발표 비교에 쓴다.
 
 ## P7 인계 확인 (최대 3분)
-HANDOFF.md 존재, YAML 블록 파싱, 평가 프로세스 없음. S1–S5는 best_ref가 있으면 그 태그가 실제로 있는지도 본다(S6은 best 없음). 빠진 것이 있으면 conductor가 장부와 태그로 최소 HANDOFF.md를 만든다. 어떤 경우에도 best 태그를 지우지 않는다.
+HANDOFF.md 존재, YAML 블록 파싱, 평가 프로세스 없음. best_ref가 있으면 그 태그가 실제로 있는지도 본다. 빠진 것이 있으면 conductor가 장부와 태그로 최소 HANDOFF.md를 만든다. 어떤 경우에도 best 태그를 지우지 않는다.
