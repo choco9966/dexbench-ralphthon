@@ -1,0 +1,7 @@
+# Gate G4: the first answer takes 45 s (an Astra-like pause); the run must still finish.
+path = "server"
+policy = "policy.s0:SlowFirst"
+flags = { first_delay_s = 45 }
+max_smoke = 2
+max_dev = 0
+time_box_min = 20

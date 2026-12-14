@@ -1,0 +1,7 @@
+# Gate G3: path A (policy.inproc.InprocPolicy inside the benchmark process) holding still.
+path = "inproc"
+policy = "policy.s0:HoldPose16"
+flags = {}
+max_smoke = 3
+max_dev = 0
+time_box_min = 20

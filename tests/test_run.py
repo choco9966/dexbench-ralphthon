@@ -250,6 +250,13 @@ def test_inproc_argv_prepends_pythonpath_and_no_token(cfg):
     assert "run_benchmark_cell.py" in script and "--model-entry" in script
 
 
+def test_inproc_model_entry_wraps_served_policy(cfg):
+    (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "inproc"\npolicy = "policy.s0:HoldPose16"\n')
+    entry = R.model_entry(R.load_spec(cfg.repo, "s0-smoke", "smoke"), cfg)
+    assert entry["policy"] == {"type": "policy.inproc.InprocPolicy", "served": "policy.s0:HoldPose16",
+                               "policy_device": "cpu"}
+
+
 def test_server_env_drops_unrelated_secrets():
     spec = R.RunSpec("s", "l2", "train", "smoke", "server", "p:C", None, {"astra": False}, 10)
     base = {"PATH": "/bin", "OPENAI_API_KEY": "sk-x", "AWS_SECRET_ACCESS_KEY": "a", "ASTRA_MODEL": "m"}

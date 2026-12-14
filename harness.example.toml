@@ -1,0 +1,8 @@
+# Copy to harness.toml on site (gitignored). Values here are guesses until checked against the container.
+container = "dexbench"                                   # docker ps name
+repo_in_container = "/workspace/DexBench"                # DexBench checkout inside the container
+host_out_root = "/home/USER/DexBench/outputs/ours"       # host side of the mounted outputs dir
+container_out_root = "/workspace/DexBench/outputs/ours"  # same dir inside the container
+docker_bin = "docker"
+server_host = "127.0.0.1"                                # path B: where the container reaches the host server
+server_port = 5899
