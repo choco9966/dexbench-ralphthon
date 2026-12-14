@@ -91,6 +91,8 @@ def test_run_cell_counts_rows_and_writes_dev_ledger(cfg, tmp_path):
     assert json.loads(lines[-1])["run_id"] == rec.run_id
     assert not (cfg.repo / "results/holdout.jsonl").exists()
     assert (cfg.repo / "runs" / rec.run_id / "failures.md").exists()
+    run_dir = cfg.repo / "runs" / rec.run_id  # the fake writes no video: the run says why frames are missing
+    assert (run_dir / "frames").is_dir() or "no frames" in (run_dir / "frames_error.txt").read_text()
     log = _log(tmp_path)
     assert log and log[0]["env_token_set"]  # token reached docker through the environment
     token_values = [a for a in log[0]["argv"] if "test" in a.lower() and "token" in a.lower()]

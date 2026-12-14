@@ -122,6 +122,7 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 - 현장에서 하네스를 고쳐야 하면 conductor를 띄울 때의 브랜치(보통 `main`)에 커밋한다. 다음 전략부터 반영된다. 커밋하지 않은 하네스 수정은 전략이 바뀔 때 stash로 옮겨지고 `runs/ALERT`에 남는다.
 - 진행 중인 전략을 처음부터 다시 하려면 `runs/conductor_state.json`을 지우고 다시 띄운다. 이때 그 전략의 상한이 초기화된다.
 - Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다. 두 드라이버 모두 Codex가 찍는 한도 문구로 알아챈다(exec는 로그, tmux는 화면). 리허설(12-14)에서 한도에 걸렸을 때 이 처리가 없어 전략 셋이 3분 만에 넘어갔다. 한도가 풀리는 시각은 그 문구에 나온다(`try again at …`). 현장 계정의 한도와 남은 양을 08:30에 확인한다.
+- exec 드라이버는 실행 중인 Codex에 말을 끼워 넣지 못한다. DEV_RESULT·PROGRESS_CHECK 같은 일반 steer는 쌓아 두었다가 그 실행이 끝나면 `resume`으로 보낸다. HANDOFF_REQUIRED·FREEZE_NOW만 프로세스를 끊고 바로 보낸다. 그래서 exec에서는 에이전트가 결과를 스스로 읽어야 한다(AGENTS 5절 실험 루프가 그렇게 되어 있다).
 - S5(h1)의 `[slices]`는 DexBench @769724a 매니페스트의 h1 train Run 이름(harmynta_deep_plate_22, ikea_365_bowl_16, ikea_365_bowl_22)으로 미리 채워 두었다. 현장 DexBench 커밋이 다르면 conductor 사전 점검 출력(`--prepare_only`)의 Run 이름과 맞는지 보고, 다르면 `strategy/s5-h1-planb` 브랜치의 toml을 고쳐 커밋한 뒤 다시 띄운다.
 
 ## 6. 12:30 판단

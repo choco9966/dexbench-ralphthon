@@ -131,13 +131,19 @@ def valid_dev(rec: dict) -> bool:
         and rec.get("status") == "ok"
 
 
-def best_of(records: list[dict], strategies: list[str]) -> tuple[int | None, str | None]:
-    best: tuple[int | None, str | None] = (None, None)
+def best_record(records: list[dict], strategies: list[str]) -> dict | None:
+    """The first valid l2 dev with the most successes: the run its strategy's best tag points at."""
+    best: dict | None = None
     for rec in records:
         if rec.get("strategy") in strategies and valid_dev(rec) and rec.get("task", "l2") == "l2":
-            if best[0] is None or rec["successes"] > best[0]:
-                best = (rec["successes"], rec["strategy"])
+            if best is None or rec["successes"] > best["successes"]:
+                best = rec
     return best
+
+
+def best_of(records: list[dict], strategies: list[str]) -> tuple[int | None, str | None]:
+    best = best_record(records, strategies)
+    return (best["successes"], best["strategy"]) if best else (None, None)
 
 
 def failure_counts(rec: dict) -> dict[str, int]:
@@ -248,7 +254,9 @@ def decide(ctx: Ctx) -> Action:
     if len(ctx.records) >= 2:
         a, b = ctx.records[-2], ctx.records[-1]
         ft = most_common_failure(b)
-        if ft and ft != "unknown" and ft == most_common_failure(a) and b.get("successes", 0) <= a.get("successes", 0):
+        same_rows = a.get("tier") == b.get("tier") and a.get("planned") == b.get("planned")  # counts compare
+        if same_rows and ft and ft != "unknown" and ft == most_common_failure(a) \
+                and b.get("successes", 0) <= a.get("successes", 0):
             key = f"{ctx.strategy}:repeat:{b['run_id']}"
             if key not in ctx.sent:
                 return Action("STEER", f"repeated {ft}", "repeated_failure", key)
@@ -316,10 +324,10 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
         if B == 10:
             return False, "baseline already 10/10"
     if strategy == "s4-perception":
-        latest = [r for r in records if valid_dev(r)]
-        if not latest:
+        base = best_record(records, INHERITS[strategy])  # the policy S4 would start from, not the latest try
+        if not base:
             return False, "no valid dev run"
-        counts = failure_counts(latest[-1])
+        counts = failure_counts(base)
         pos = sum(counts.get(f, 0) for f in POSITION_FAILURES)
         other = max([v for k, v in counts.items() if k not in POSITION_FAILURES] or [0])
         if pos < 3 or pos < other:
@@ -663,8 +671,11 @@ def steer_values(values: dict, strategy: str, mine: list[dict], action: "Action"
                  box_end: datetime, idle_min: float, astra: tuple[float, float], next_strategy: str,
                  max_usd: float = 50.0) -> dict:
     """Every ``{{name}}`` the steer templates use, from the ledger and the clock."""
-    last = mine[-1] if mine else {}
-    prev = mine[-2] if len(mine) > 1 else {}
+    named = action.key.rsplit(":", 1)[-1] if action.steer == "dev_result" else None  # the dev it reports
+    at = next((i for i in range(len(mine) - 1, -1, -1) if named is not None and mine[i].get("run_id") == named),
+              len(mine) - 1)
+    last = mine[at] if mine else {}
+    prev = mine[at - 1] if at >= 1 else {}
     earlier = [r["successes"] for r in mine if valid_dev(r) and r.get("run_id") != last.get("run_id")]
     best = max(earlier or [values["B"] if isinstance(values["B"], int) else 0])
     spent, reserved = astra

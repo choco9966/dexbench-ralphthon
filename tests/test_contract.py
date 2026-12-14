@@ -135,3 +135,50 @@ def test_rehearsal_clock_shift_ignores_bad_values(monkeypatch):
     for bad in ("30m", "nan", "inf", "1e9"):
         monkeypatch.setenv("DEXBENCH_REHEARSAL_SHIFT_MIN", bad)
         assert rehearsal_shift_min() == 0.0
+
+
+def test_clock_status_reads_the_conductor_deadlines():
+    from datetime import datetime
+    from harness.clock import KST, status_lines
+    now = datetime(2026, 12, 14, 10, 47, tzinfo=KST)
+    state = {"strategy": "s1-skills", "deadline_at": "2026-12-14T11:30:20+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}
+    lines = status_lines(state, now)
+    assert lines[0] == "now 2026-12-14 10:47 KST"
+    assert "s1-skills deadline 11:30 (43 min left)" in lines[1]
+    assert "freeze 14:00 (193 min left)" in lines[1]
+    assert status_lines(None, now) == ["now 2026-12-14 10:47 KST", "no runs/conductor_state.json (no conductor deadline)"]
+
+
+def test_clock_status_says_when_a_deadline_has_passed():
+    from datetime import datetime
+    from harness.clock import KST, status_lines
+    now = datetime(2026, 12, 14, 14, 5, tzinfo=KST)
+    state = {"strategy": "s2-verifier", "deadline_at": "2026-12-14T12:00:00+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}
+    assert "deadline 12:00 (passed)" in status_lines(state, now)[1]
+    assert "freeze 14:00 (passed)" in status_lines(state, now)[1]
+
+
+def test_clock_cli_prints_status(tmp_path):
+    env = {**os.environ, "DEXBENCH_REHEARSAL_SHIFT_MIN": "0"}
+    out = subprocess.run([sys.executable, "-m", "harness.clock"], cwd=tmp_path, env={**env, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))},
+                         capture_output=True, text=True, check=True).stdout
+    assert out.startswith("now ") and "no runs/conductor_state.json" in out
+
+
+def test_clock_status_ignores_another_days_or_broken_state():
+    from datetime import datetime
+    from harness.clock import KST, status_lines
+    now = datetime(2026, 12, 15, 10, 0, tzinfo=KST)
+    old = {"strategy": "s1-skills", "deadline_at": "2026-12-14T11:30:00+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}
+    assert "another day" in status_lines(old, now)[1]
+    assert "unreadable" in status_lines({"unreadable": True}, now)[1]
+
+
+def test_clock_status_compares_days_in_kst_and_flags_zoneless_times():
+    from datetime import datetime
+    from harness.clock import KST, status_lines
+    now = datetime(2026, 12, 14, 9, 0, tzinfo=KST)
+    utc = {"strategy": "s1-skills", "deadline_at": "2026-12-13T23:30:00+00:00", "freeze_at": "2026-12-14T05:00:00+00:00"}
+    assert "deadline 08:30 (passed)" in status_lines(utc, now)[1]
+    naive = {"strategy": "s1-skills", "deadline_at": "2026-12-14T11:30:00", "freeze_at": "2026-12-14T14:00:00"}
+    assert "without a zone" in status_lines(naive, now)[1]
