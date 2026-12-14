@@ -171,8 +171,8 @@ def _driver_from_plan(cfg: HarnessConfig):
     """The driver conductor.toml names (model, tmux or exec), so G6 checks what the conductor will run."""
     from harness.conductor import ExecResumeDriver, TmuxGoalDriver, load_plan
     plan = load_plan(cfg.repo / "conductor.toml")
-    return (lambda: TmuxGoalDriver(cfg.repo, plan.model)) if plan.driver == "tmux" else \
-        (lambda: ExecResumeDriver(cfg.repo, plan.model))
+    return (lambda: TmuxGoalDriver(cfg.repo, plan.model, effort=plan.effort)) if plan.driver == "tmux" else \
+        (lambda: ExecResumeDriver(cfg.repo, plan.model, effort=plan.effort))
 
 
 def main(argv: list[str] | None = None) -> int:

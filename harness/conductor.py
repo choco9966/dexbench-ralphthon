@@ -305,6 +305,11 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
 
 # ---------- Codex ----------
 
+def effort_flags(effort: str | None) -> list[str]:
+    """Codex's reasoning effort for the agent: conductor.toml ``effort``, else the host's ~/.codex/config.toml."""
+    return ["-c", f"model_reasoning_effort={effort}"] if effort else []
+
+
 class GoalStore:
     def __init__(self, db: Path = Path.home() / ".codex" / "goals_1.sqlite"):
         self.db = db
@@ -328,8 +333,9 @@ class TmuxGoalDriver:
     ``codex queue`` once the thread is known, else are typed into the session."""
 
     def __init__(self, repo: Path, model: str, tmux: str = "tmux -L dexbench", codex: str = "codex",
-                 store: GoalStore | None = None, run: Callable = subprocess.run, log: Callable[[str], None] = print):
-        self.repo, self.model, self.tmux, self.codex = repo, model, tmux, codex
+                 store: GoalStore | None = None, run: Callable = subprocess.run, log: Callable[[str], None] = print,
+                 effort: str | None = None):
+        self.repo, self.model, self.tmux, self.codex, self.effort = repo, model, tmux, codex, effort
         self.store, self.run, self.log = store or GoalStore(), run, log
         self.session = self.thread = None
         self.started_ms = 0
@@ -343,7 +349,8 @@ class TmuxGoalDriver:
         self.session, self.goal_line, self.thread, self.retyped = f"dexbench-{strategy}", goal_line, None, False
         self.started_ms = int(time.time() * 1000)
         self._tmux("kill-session", "-t", self.session)
-        cmd = shlex.join([*shlex.split(self.codex), "-m", self.model, "-C", str(self.repo), "--no-alt-screen",
+        cmd = shlex.join([*shlex.split(self.codex), "-m", self.model, *effort_flags(self.effort),
+                          "-C", str(self.repo), "--no-alt-screen",
                           "--dangerously-bypass-approvals-and-sandbox"])
         self._tmux("new-session", "-d", "-s", self.session, "-x", "250", "-y", "50", cmd)
         time.sleep(float(os.environ.get("CONDUCTOR_TUI_WAIT_S", "8")))
@@ -411,8 +418,9 @@ class ExecResumeDriver:
 
     URGENT = ("[STEER: HANDOFF_REQUIRED]", "[STEER: FREEZE]")
 
-    def __init__(self, repo: Path, model: str, codex: str = "codex", popen: Callable = subprocess.Popen):
-        self.repo, self.model, self.codex, self.popen = repo, model, codex, popen
+    def __init__(self, repo: Path, model: str, codex: str = "codex", popen: Callable = subprocess.Popen,
+                 effort: str | None = None):
+        self.repo, self.model, self.codex, self.popen, self.effort = repo, model, codex, popen, effort
         self.proc = None
         self.pending: list[str] = []
         self.resumes = 0
@@ -421,7 +429,7 @@ class ExecResumeDriver:
         self.log_path: Path | None = None
 
     def _flags(self) -> list[str]:
-        return ["-m", self.model, "--dangerously-bypass-approvals-and-sandbox"]
+        return ["-m", self.model, *effort_flags(self.effort), "--dangerously-bypass-approvals-and-sandbox"]
 
     def _exec(self, args: list[str]) -> None:
         self.log_path = self.repo / "runs" / f"codex_{self.strategy}_{self.resumes}.log"
@@ -659,6 +667,7 @@ class Plan:
     policy_path: str | None = None         # None: report.json
     astra_model: str = "gpt-6-astra"
     final_rows: int = 20
+    effort: str | None = None              # Codex reasoning effort for the agent; None: the host's Codex config
 
 
 def load_plan(path: Path, report: Path | None = None) -> Plan:
@@ -1022,8 +1031,8 @@ def main(argv: list[str] | None = None) -> int:
     from harness.run import ASTRA_LEDGER, _kill_in_container, config_from_env
     cfg = config_from_env(args.repo)
     ledger = Ledger(cfg.host_out_root / ASTRA_LEDGER)
-    factory = (lambda: TmuxGoalDriver(args.repo, plan.model)) if plan.driver == "tmux" else \
-        (lambda: ExecResumeDriver(args.repo, plan.model))
+    factory = (lambda: TmuxGoalDriver(args.repo, plan.model, effort=plan.effort)) if plan.driver == "tmux" else \
+        (lambda: ExecResumeDriver(args.repo, plan.model, effort=plan.effort))
     conductor = Conductor(args.repo, plan, factory, astra_usage=lambda: (ledger.spent(), ledger.reserved()),
                           stop=lambda: stop_eval(args.repo, lambda run_id: _kill_in_container(cfg, run_id)),
                           preflight=lambda strategy: h1_preflight(args.repo, cfg, plan.policy_path))

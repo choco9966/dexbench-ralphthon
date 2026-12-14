@@ -784,3 +784,27 @@ def test_blocker_evidence_names_real_blockers_and_the_ledger():
     text = C.blocker_evidence({"s1-skills": {"blocker": None}, "s2-verifier": {"blocker": "l2_env"}}, [lost])
     assert "s1-skills" not in text and "s2-verifier: l2_env" in text and "infra_fail" in text and "2" in text
     assert "null" not in C.blocker_evidence({"s1-skills": {"blocker": None}}, [lost])
+
+
+def test_drivers_pass_the_plans_reasoning_effort_only_when_set(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONDUCTOR_TUI_WAIT_S", "0")
+    calls, started = [], []
+
+    def run(argv, **kw):
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    class P:
+        def __init__(self, argv, **kw):
+            started.append(argv)
+
+        def poll(self):
+            return None
+
+    C.TmuxGoalDriver(tmp_path, "m", store=None, run=run, log=lambda m: None, effort="high").start("s1-skills", "g")
+    new = next(c for c in calls if "new-session" in c)[-1]
+    assert "-c model_reasoning_effort=high" in new
+    C.ExecResumeDriver(tmp_path, "m", popen=P, effort="high").start("s1-skills", "g")
+    C.ExecResumeDriver(tmp_path, "m", popen=P).start("s1-skills", "g")
+    assert "model_reasoning_effort=high" in started[0] and not any("model_reasoning_effort" in a for a in started[1])
+    assert C.Plan(order=[], model="m").effort is None

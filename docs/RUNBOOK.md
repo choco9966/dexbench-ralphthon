@@ -67,7 +67,7 @@ scripts/site/preflight.sh P2 && scripts/site/preflight.sh P3
 scripts/site/preflight.sh status
 ```
 
-- `cp harness.example.toml harness.toml`. `USER`를 바꾸면 끝이다(경로는 이미지 기준으로 적혀 있음). `cp conductor.example.toml conductor.toml`. `model`은 현장 Codex 모델 목록에서 확인한다.
+- `cp harness.example.toml harness.toml`. `USER`를 바꾸면 끝이다(경로는 이미지 기준으로 적혀 있음). `cp conductor.example.toml conductor.toml`. `model`은 현장 Codex 모델 목록에서 확인한다. `effort`(실행자 Codex 추론 강도)를 비워 두면 그 서버의 `~/.codex/config.toml`을 따른다. `codex exec -m <model> "echo"` 한 번으로 출력 머리의 `reasoning effort`를 확인한다. 강도가 높을수록 Codex 사용량을 빨리 쓴다.
 - `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다. 같은 폴더에서 리허설을 했다면 `runs/conductor_*.json`, `runs/active_eval.json`, `runs/ALERT`, 리허설 태그(`best/*`, `start/*`)도 지운다. conductor는 다른 날짜의 상태 파일을 무시하지만, 태그는 남는다. 장부 그림자 `../.dexbench-ralphthon-harness/`도 지운다(`rm -rf ../.dexbench-ralphthon-harness`). 남아 있으면 첫 `harness.run`이 리허설 장부를 되살린다.
 - 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 그래서 환경을 바꾼 뒤에는 `tmux -L dexbench kill-server`로 그 서버를 내린다. 키는 argv나 파일에 쓰지 않는다.
 - `codex login`(헤드리스 서버면 `codex login --device-auth`). 그다음 `scripts/site/preflight.sh A0`.
@@ -121,7 +121,7 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 - conductor가 죽으면 같은 명령으로 다시 띄운다. 끝난 전략은 건너뛰고(그 HANDOFF는 다시 읽는다), 진행 중이던 전략은 같은 마감으로 이어서 감시한다. Codex 세션이 살아 있으면 그대로 붙고, 없으면 진행 중인 평가를 멈춘 뒤 목표를 다시 보낸다.
 - 현장에서 하네스를 고쳐야 하면 conductor를 띄울 때의 브랜치(보통 `main`)에 커밋한다. 다음 전략부터 반영된다. 커밋하지 않은 하네스 수정은 전략이 바뀔 때 stash로 옮겨지고 `runs/ALERT`에 남는다.
 - 진행 중인 전략을 처음부터 다시 하려면 `runs/conductor_state.json`을 지우고 다시 띄운다. 이때 그 전략의 상한이 초기화된다.
-- Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다.
+- Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다. 두 드라이버 모두 Codex가 찍는 한도 문구로 알아챈다(exec는 로그, tmux는 화면). 리허설(12-14)에서 한도에 걸렸을 때 이 처리가 없어 전략 셋이 3분 만에 넘어갔다. 한도가 풀리는 시각은 그 문구에 나온다(`try again at …`). 현장 계정의 한도와 남은 양을 08:30에 확인한다.
 - S5(h1)로 넘어가야 하는 상황인데 `strategies/s5-h1-planb/strategy.toml`의 `[slices]`가 비어 있으면, conductor 사전 점검 출력(`--prepare_only`)에서 h1 Run 이름을 찾는다. 그 이름을 `strategy/s5-h1-planb` 브랜치의 toml에 채우고 커밋한 뒤 다시 띄운다.
 
 ## 6. 12:30 판단
