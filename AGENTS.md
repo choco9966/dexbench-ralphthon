@@ -70,7 +70,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 
 # 프로젝트 규칙 (DexBench 랄프톤)
 
-**목표 모드 우선순위.** `/goal` 목표 모드에서는 위 Global Rules의 질문·대기·"해석을 제시하고 멈춤"("ask", "present them", "stop") 지시와 "caution over speed" 편향을 적용하지 않는다. 해석이 갈리면 가장 단순하고 안전한 쪽을 골라 `strategies/<id>/EXPERIMENTS.md`에 가정 한 줄을 남기고 진행한다. 단순함·최소 변경·검증 가능한 목표 원칙은 그대로 적용한다.
+**목표 모드 우선순위.** conductor가 보낸 목표(tmux `/goal`이든 exec 드라이버의 `codex exec`·`resume`이든) 안에서는 위 Global Rules의 질문·대기·"해석을 제시하고 멈춤"("ask", "present them", "stop") 지시와 "caution over speed" 편향을 적용하지 않는다. 해석이 갈리면 가장 단순하고 안전한 쪽을 골라 `strategies/<id>/EXPERIMENTS.md`에 가정 한 줄을 남기고 진행한다. 단순함·최소 변경·검증 가능한 목표 원칙은 그대로 적용한다.
 
 1. 정책 입력은 카메라·관절 62개·지시문뿐이다. 시뮬레이터 내부 상태·물체 pose·평가 행 파일(`outputs/db_conditions/`)을 정책 코드에서 읽지 않는다. 경로 A에서도 `env`의 장면 상태에 손대지 않는다.
 2. DexBench 저장소·환경 설정·제한 시간·물리·렌더 변수를 바꾸지 않는다.

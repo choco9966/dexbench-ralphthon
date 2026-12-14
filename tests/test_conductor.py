@@ -905,3 +905,32 @@ def test_infra_rows_forget_a_crash_once_a_later_run_is_ok():
 def test_blocker_evidence_skips_yaml_null_strings():
     text = C.blocker_evidence({"s1-skills": {"blocker": "null"}, "s2-verifier": {"blocker": "UNKNOWN"}}, [])
     assert "s1-skills" not in text and "s2-verifier" not in text
+
+
+def test_repeated_failure_compares_only_runs_over_the_same_rows():
+    dev = rec("s2-verifier", "dev", 3, run_id="d")
+    smoke = rec("s2-verifier", "smoke", 0, run_id="s")
+    assert C.decide(ctx(records=[dev, smoke], sent={"s2-verifier:dev:d"})).kind == "WAIT"
+
+
+def test_dev_result_reports_the_dev_run_even_after_a_smoke():
+    dev = rec("s2-verifier", "dev", 3, run_id="d")
+    smoke = rec("s2-verifier", "smoke", 1, run_id="s")
+    values = {"B": 4, "target": 5}
+    vals = C.steer_values(values, "s2-verifier", [dev, smoke], C.Action("STEER", "dev result", "dev_result",
+                          "s2-verifier:dev:d"), DAY, DAY, DAY, 0, (0, 0), "none")
+    assert vals["run_id"] == "d" and vals["planned"] == 10 and vals["successes"] == 3
+    text = (Path(__file__).parents[1] / "prompts/steers/dev_result.md").read_text()
+    assert "전략 경과 {{elapsed_min}}분" in text
+
+
+def test_s4_entry_reads_the_policy_it_would_inherit_not_the_latest_dev():
+    freeze = DAY.replace(hour=14, minute=0)
+    pos_rows = [{"success": True}] * 5 + [{"success": False, "failure_type": "approach_miss"}] * 3 + [
+        {"success": False, "failure_type": "grasp_slip"}] * 2
+    best = rec("s2-verifier", "dev", 5, rows=pos_rows, run_id="best")
+    worse = rec("s3-astra-recovery", "dev", 2, rows=[{"success": True}] * 2 + [
+        {"success": False, "failure_type": "transfer_drop"}] * 8, run_id="worse")
+    assert C.entry_check("s4-perception", [best, worse], {}, DAY, freeze, 60, True)[0]
+    assert not C.entry_check("s4-perception", [worse, rec("s2-verifier", "dev", 6, rows=[{"success": True}] * 6 + [
+        {"success": False, "failure_type": "transfer_drop"}] * 4)], {}, DAY, freeze, 60, True)[0]
