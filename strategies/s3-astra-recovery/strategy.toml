@@ -1,0 +1,7 @@
+# astra = true also passes OPENAI_API_KEY to the policy process.
+path = "inproc"
+policy = "policy.main:Policy"
+flags = { skills = true, verifier = true, astra = true }
+max_smoke = 5
+max_dev = 3
+time_box_min = 70
