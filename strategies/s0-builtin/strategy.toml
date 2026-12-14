@@ -1,0 +1,10 @@
+# Site step P6(b): DexBench's own HoldPosePolicy in the benchmark process, none of our policy code. One l2 row,
+# so a failure here is the simulator, scene, assets or cameras; if this passes and G2/G3 fail, it is our side.
+path = "builtin"
+flags = {}
+max_smoke = 3
+max_dev = 0
+time_box_min = 15
+
+[slices]
+smoke = { train_0 = [0, 1] }

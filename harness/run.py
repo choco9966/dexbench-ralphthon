@@ -43,6 +43,7 @@ PILOT_ROWS = 20   # a registered Astra model's pilot: v1 rows [0, 10) of each Ru
 TOKEN_ENV = "DEXBENCH_POLICY_API_TOKEN"
 TOKEN_PLACEHOLDER = "${oc.env:DEXBENCH_POLICY_API_TOKEN,null}"
 SERVER_CLIENT = "dexbench_arena_cosmos.policy.cosmos3_joint_policy.Cosmos3JointPolicy"
+BUILTIN_HOLD = "dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"  # DexBench's own baseline, none of our code
 INPROC_ADAPTER = "policy.inproc.InprocPolicy"  # runs spec.policy ("module:Class") in the benchmark process
 ASTRA_LEDGER = "astra_ledger.jsonl"   # under the mounted outputs root, shared by host and container
 STAGES = ("APPROACH", "GRASP", "LIFT_VERIFY", "EXTRACT", "TRANSFER", "LOWER", "SETTLE")
@@ -91,7 +92,7 @@ class RunSpec:
     task: str
     cell: str
     tier: str
-    path: Literal["server", "inproc", "registered"]
+    path: Literal["server", "inproc", "registered", "builtin"]
     policy: str | None                 # module:Class of a kit ServedPolicy (both paths)
     registered_model: str | None
     flags: Mapping[str, Any]
@@ -138,6 +139,8 @@ def load_spec(repo: Path, strategy: str, tier: str, task: str = "l2", cell: str 
         raise ValueError(f"no tier {tier!r}")
     conf = conf if conf is not None else _strategy_toml(repo, strategy)
     path = conf["path"]
+    if path not in ("server", "inproc", "registered", "builtin"):
+        raise ValueError(f"path {path!r} in strategy.toml: server, inproc, registered or builtin")
     if path == "registered":
         if tier not in HIDDEN_TIERS:
             raise ValueError("a registered pilot model replays the holdout rows: run it only as holdout/full")
@@ -179,6 +182,8 @@ def model_entry(spec: RunSpec, cfg: HarnessConfig) -> dict | None:
     if spec.path == "server":
         policy = {"type": SERVER_CLIENT, "remote_url": f"http://{cfg.server_host}:{cfg.server_port}",
                   "remote_api_token": TOKEN_PLACEHOLDER, "policy_device": "cpu"}
+    elif spec.path == "builtin":
+        policy = {"type": BUILTIN_HOLD}
     else:
         policy = {"type": INPROC_ADAPTER, "served": spec.policy, "policy_device": "cpu"}
     return {"key": model_key(spec), "label": model_key(spec), "note": f"strategy {spec.strategy}", "policy": policy}

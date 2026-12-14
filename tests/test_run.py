@@ -1,6 +1,7 @@
 import json
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -386,3 +387,18 @@ def test_kill_in_container_stays_root(cfg, monkeypatch):
     monkeypatch.setattr(R.time, "sleep", lambda s: None)
     R._kill_in_container(cfg, "rid")
     assert calls and all("-u" not in argv for argv in calls)
+
+
+def test_builtin_path_runs_dexbench_hold_pose_on_one_row(cfg):
+    import shutil
+    from harness import run as R
+    shutil.copytree(Path(__file__).resolve().parents[1] / "strategies/s0-builtin", cfg.repo / "strategies/s0-builtin")
+    spec = R.load_spec(cfg.repo, "s0-builtin", "smoke")
+    argv = R.build_argv(spec, cfg, "rid", "sha")
+    entry = json.loads(argv[argv.index("--model-entry") + 1])
+    assert entry["policy"] == {"type": R.BUILTIN_HOLD}
+    assert json.loads(argv[argv.index("--slices") + 1]) == {"train_0": [0, 1]}
+    assert R.planned_rows("smoke", spec.path, spec.slices) == 1
+    assert R.TOKEN_ENV not in argv and not any("PYTHONPATH" in a for a in argv)
+    with pytest.raises(ValueError):
+        R.load_spec(cfg.repo, "s0-builtin", "smoke", conf={"path": "sim"})
