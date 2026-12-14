@@ -217,6 +217,7 @@ def test_exec_driver_status_and_resume(tmp_path):
     assert d.status() == "active"
     assert started[1][2] == "resume" and "--dangerously-bypass-approvals-and-sandbox" in started[1]
     assert "0199a7a0-1111-2222-3333-444455556666" in started[1] and "[STEER: A]" in started[1][-1]
+    assert d.status() == "active" and d.status() == "active"      # resumed up to MAX_RESUMES (3) times
     assert d.status() == "blocked"
     P.running = True
     d.start("s1-skills", "again")

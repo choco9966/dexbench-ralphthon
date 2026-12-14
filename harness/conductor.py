@@ -435,9 +435,10 @@ class TmuxGoalDriver:
 class ExecResumeDriver:
     """Fallback: ``codex exec`` with the goal text, then ``codex exec resume <session>`` with queued steers until
     HANDOFF.md (newer than the start) exists. A HANDOFF or FREEZE steer stops the running exec so it is delivered
-    at once. Status: complete with a new HANDOFF.md, blocked after one resume without it and with nothing queued."""
+    at once. Status: complete with a new HANDOFF.md, blocked after MAX_RESUMES resumes without it and with nothing queued."""
 
     URGENT = ("[STEER: HANDOFF_REQUIRED]", "[STEER: FREEZE_NOW]")
+    MAX_RESUMES = 3  # an exec that ends its turn without a HANDOFF is resumed; blocked only after this many
 
     def __init__(self, repo: Path, model: str, codex: str = "codex", popen: Callable = subprocess.Popen,
                  effort: str | None = None):
@@ -481,7 +482,7 @@ class ExecResumeDriver:
         if self.log_path and self.log_path.is_file() and \
                 USAGE_LIMIT in self.log_path.read_text(errors="replace"):
             return "usage_limited"  # not "blocked": that would hand the next strategy to the same exhausted account
-        if self.resumes >= 1 and not self.pending:
+        if self.resumes >= self.MAX_RESUMES and not self.pending:
             return "blocked"
         self.resumes += 1
         message = " ".join(self.pending) or "목표를 이어서 진행하라. 끝났으면 HANDOFF.md를 써라."
