@@ -254,6 +254,12 @@ def l2_env_broken(records: list[dict], handoffs: dict[str, dict]) -> bool:
     return claimed and infra_rows(records) >= 1
 
 
+def blocker_evidence(handoffs: dict[str, dict], records: list[dict]) -> str:
+    """S5's reason as its goal states it: the handoffs that named a blocker, and the ledger's lost l2 rows."""
+    named = [f"{k}: {v['blocker']}" for k, v in handoffs.items() if (v or {}).get("blocker")]
+    return "; ".join([*named, f"l2 rows lost to infra_fail: {infra_rows(records)}"])
+
+
 def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], now: datetime,
                 freeze: datetime, sec_ep: float, astra_ok: bool, policy_path: str | None = None) -> tuple[bool, str]:
     """P6 entry conditions and P5 'enough time for 10 min + one smoke' before the strategy's last end."""
@@ -866,8 +872,7 @@ class Conductor:
                   "baseline_ref": baseline_ref or f"start/{strategy}", "policy_path": self.plan.policy_path,
                   "astra_model": self.plan.astra_model, "deadline_kst": box_end.strftime("%H:%M"),
                   "freeze_at_kst": self.freeze.strftime("%H:%M"),
-                  "blocker_evidence": "; ".join(f"{k}: {v.get('blocker')}" for k, v in self.handoffs.items())
-                  or f"l2 rows lost to infra_fail: {infra_rows(records)}"}
+                  "blocker_evidence": blocker_evidence(self.handoffs, records)}
         goal = one_line(render((self.repo / "prompts" / "goals" / f"{strategy}.md").read_text(), values))
 
         driver = self.driver_factory()

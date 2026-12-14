@@ -776,3 +776,11 @@ def test_tmux_driver_reads_a_usage_limit_off_the_screen(monkeypatch, tmp_path):
     assert d.status() == "active"
     screen[0] = "■ You’ve hit your usage limit. Upgrade to Pro ... try again at 4:17 PM."
     assert d.status() == "usage_limited"
+
+
+def test_blocker_evidence_names_real_blockers_and_the_ledger():
+    lost = rec("s1-skills", "smoke", 0, status="infra_fail",
+               rows=[{"run": "train_0", "index": 10, "success": None}, {"run": "train_1", "index": 10, "success": None}])
+    text = C.blocker_evidence({"s1-skills": {"blocker": None}, "s2-verifier": {"blocker": "l2_env"}}, [lost])
+    assert "s1-skills" not in text and "s2-verifier: l2_env" in text and "infra_fail" in text and "2" in text
+    assert "null" not in C.blocker_evidence({"s1-skills": {"blocker": None}}, [lost])
