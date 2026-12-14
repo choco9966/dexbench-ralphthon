@@ -1,0 +1,20 @@
+[project]
+name = "dexbench-ralphthon"
+version = "0.1.0"
+description = "Auto-tuning harness for the DexBench track at Ralphthon Physical"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "Pillow",
+    "imageio-ffmpeg",
+    "dexbench-policy-server @ git+https://github.com/RLWRLD/DexBench@769724af8cbf24691aa0623af542e6aeb606af68#subdirectory=source/dexbench_policy_server",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
