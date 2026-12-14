@@ -1,1 +1,1 @@
-[STEER: REPEATED_FAILURE] 연속 3 에피소드에서 같은 실패 유형 {{failure_type}}(단계 {{stage}})이 나왔다. 근거: {{evidence}}. 이미 시도한 수정: {{attempted}}. 지금 방향을 멈추고, 같은 가설에서 값만 조금씩 바꾸지 마라. 남은 smoke 상한이 1회 이상이면 기존과 다른 원인 가설 하나를 smoke 1회로 확인하라. 남은 smoke가 없거나 새 가설이 없으면 outcome=STALLED로 인계하라.
+[STEER: REPEATED_FAILURE] 최근 두 실행에서 가장 많은 실패가 같은 {{failure_type}}(단계 {{stage}})이고 성공 수가 늘지 않았다. 근거: {{evidence}}. 이미 시도한 수정: {{attempted}}. 같은 가설에서 값만 조금씩 바꾸지 말고, 최근 프레임을 보고 기존과 다른 원인 가설 하나를 골라라. 남은 smoke로 그것을 확인하고, 새 가설이 없으면 outcome=STALLED로 인계하라.

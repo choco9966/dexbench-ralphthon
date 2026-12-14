@@ -114,11 +114,11 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 ### 10. 기록 — `strategies/<id>/EXPERIMENTS.md` 한 실험당
 experiment_id, 가설, 바꾼 파일, 기준 ref·B, tier·run_id, planned/completed/successes, 가장 먼저 실패한 단계, 실패 유형별 건수, 벽시계 시간, Astra 호출·비용, 유지/되돌림과 이유, 다음 가설. 돌리지 않은 시험 결과를 적지 않는다. `results/`는 읽기만 한다.
 
-### 11. 정체
-"연속 3 에피소드"는 한 실행 안에서 행 순서대로, 또는 이어진 실행들에 걸쳐 같은 `failure_type`이 세 번 이어진 것이다. 그러면 지금 방향을 멈추고 다른 원인 가설을 고른다. 이름만 바꾼 같은 변경을 반복하지 않는다. 이 전략의 유효 dev 2회가 모두 시작 기준 B(없으면 0)를 넘지 못하면 전략을 끝낸다(STALLED).
+### 11. 반복 실패
+같은 `failure_type`이 이어지면 지금 방향을 멈추고 다른 원인 가설을 고른다. 이름만 바꾼 같은 변경을 반복하지 않는다. 전략을 끝내는 것은 실행 상한·시간·목표 달성이다.
 
 ### 12. 종료
-목표 달성, 실행 상한, 정체, 전략 마감·동결, 예산·사용량 한도, 해결 불가 장애, `[STEER: HANDOFF_REQUIRED]` 중 하나면 새 실험을 멈추고 HANDOFF.md를 쓴 뒤 목표를 완료로 끝낸다. 목표 미달이어도 완료다.
+목표 달성, 실행 상한, 전략 마감·동결, 예산·사용량 한도, 해결 불가 장애, `[STEER: HANDOFF_REQUIRED]` 중 하나면 새 실험을 멈추고 HANDOFF.md를 쓴 뒤 목표를 완료로 끝낸다. 목표 미달이어도 완료다.
 
 ### 13. 인계 — `strategies/<id>/HANDOFF.md`
 맨 위는 한 줄에 키 하나인 YAML 블록, 아래는 자유 서술(`## 세부`):
