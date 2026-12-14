@@ -411,7 +411,7 @@ class ExecResumeDriver:
         self.log_path = self.repo / "runs" / f"codex_{self.strategy}_{self.resumes}.log"
         with open(self.log_path, "w") as log:  # the child keeps its own copy of the descriptor
             self.proc = self.popen([*shlex.split(self.codex), "exec", *args], cwd=self.repo, stdout=log,
-                                   stderr=subprocess.STDOUT)
+                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)  # an open stdin: exec waits
 
     def _session_id(self) -> str | None:
         for i in range(self.resumes + 1):

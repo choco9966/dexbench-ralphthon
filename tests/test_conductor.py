@@ -199,6 +199,7 @@ def test_exec_driver_status_and_resume(tmp_path):
 
         def __init__(self, argv, **kw):
             started.append(argv)
+            assert kw.get("stdin") is subprocess.DEVNULL      # codex exec reads an open stdin and never starts
             self.terminated = False
 
         def poll(self):
