@@ -32,6 +32,7 @@ BOX_MIN = {"s1-skills": 45, "s2-verifier": 35, "s3-astra-recovery": 70, "s4-perc
 INHERITS = {"s2-verifier": ["s1-skills"], "s3-astra-recovery": ["s1-skills", "s2-verifier"],
             "s4-perception": ["s1-skills", "s2-verifier", "s3-astra-recovery"]}
 POSITION_FAILURES = ("approach_miss", "grasp_miss", "place_off_conveyor")
+GRASP_FAILURES = ("grasp_miss", "grasp_slip", "lift_fail")
 FINAL_EVAL_END = (15, 5)
 HARD_STOP = (14, 30)
 LATEST_FREEZE = (14, 0)
@@ -113,12 +114,17 @@ def best_of(records: list[dict], strategies: list[str]) -> tuple[int | None, str
     return best
 
 
-def most_common_failure(rec: dict) -> str | None:
+def failure_counts(rec: dict) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in rec.get("rows", []):
         if row.get("success") is False:
             ft = row.get("failure_type") or "unknown"
             counts[ft] = counts.get(ft, 0) + 1
+    return counts
+
+
+def most_common_failure(rec: dict) -> str | None:
+    counts = failure_counts(rec)
     return max(counts, key=counts.get) if counts else None
 
 
@@ -207,8 +213,15 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
     need = timedelta(minutes=15 + run_minutes(2, sec_ep_for(strategy, sec_ep)))
     if now + need > freeze:
         return False, "not enough time before freeze"
-    if strategy == "s2-verifier" and not grasp_ok_seen(records, ["s1-skills"]):
-        return False, "S1 never got past GRASP"
+    if strategy == "s2-verifier":
+        if not grasp_ok_seen(records, ["s1-skills"]):
+            return False, "S1 never got past GRASP"
+        s1_dev = [r for r in records if r.get("strategy") == "s1-skills" and valid_dev(r)]
+        if s1_dev:
+            counts = failure_counts(s1_dev[-1])
+            n = sum(counts.get(f, 0) for f in GRASP_FAILURES)
+            if n < 2:
+                return False, f"latest S1 dev has {n} grasp-family failures (< 2)"
     if strategy == "s3-astra-recovery":
         if not astra_ok:
             return False, "Astra gate G5 not passed"
@@ -222,10 +235,7 @@ def entry_check(strategy: str, records: list[dict], handoffs: dict[str, dict], n
         latest = [r for r in records if valid_dev(r)]
         if not latest:
             return False, "no valid dev run"
-        counts: dict[str, int] = {}
-        for row in latest[-1]["rows"]:
-            if row.get("success") is False:
-                counts[row.get("failure_type") or "unknown"] = counts.get(row.get("failure_type") or "unknown", 0) + 1
+        counts = failure_counts(latest[-1])
         pos = sum(counts.get(f, 0) for f in POSITION_FAILURES)
         other = max([v for k, v in counts.items() if k not in POSITION_FAILURES] or [0])
         if pos < 3 or pos < other:

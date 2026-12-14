@@ -124,6 +124,14 @@ def test_entry_conditions():
     grasped = rec("s1-skills", "smoke", 0, rows=[{"success": False, "stage": "LIFT_VERIFY", "failure_type": "lift_fail"}] * 2)
     assert C.entry_check("s2-verifier", [grasped], {}, DAY, freeze, 60, True)[0]
     assert not C.entry_check("s3-astra-recovery", [grasped], {}, DAY, freeze, 60, False)[0]
+    few_grasp = rec("s1-skills", "dev", 5, rows=[{"success": True, "stage": "SETTLE"}] * 5 + [
+        {"success": False, "stage": "TRANSFER", "failure_type": "transfer_drop"}] * 4 + [
+        {"success": False, "stage": "GRASP", "failure_type": "grasp_miss"}])
+    assert not C.entry_check("s2-verifier", [few_grasp], {}, DAY, freeze, 60, True)[0]   # only 1 grasp-family failure
+    many_grasp = rec("s1-skills", "dev", 5, rows=[{"success": True, "stage": "SETTLE"}] * 5 + [
+        {"success": False, "stage": "LIFT_VERIFY", "failure_type": "grasp_slip"}] * 2 + [
+        {"success": False, "stage": "TRANSFER", "failure_type": "transfer_drop"}] * 3)
+    assert C.entry_check("s2-verifier", [many_grasp], {}, DAY, freeze, 60, True)[0]
     ten = rec("s1-skills", "dev", 10)
     assert not C.entry_check("s2-verifier", [ten], {}, DAY, freeze, 60, True)[0]
     pos = rec("s3-astra-recovery", "dev", 5, rows=[{"success": True}] * 5 + [

@@ -42,7 +42,7 @@ TmuxGoalDriver는 `~/.codex/goals_1.sqlite` `thread_goals.status`, ExecResumeDri
 
 ## P6 진입 조건 (안 맞으면 목표를 보내지 않고 장부에 SKIPPED)
 - S1: 관문 G1–G3 통과.
-- S2: S1 실행 기록 중 GRASP 단계 `ok`가 한 번이라도 있음.
+- S2: S1 실행 기록 중 GRASP 단계 `ok`가 한 번이라도 있음. S1에 유효 dev가 있으면 그 최신 것에서 grasp_miss+grasp_slip+lift_fail ≥ 2(고칠 파지 실패가 있어야 함).
 - S3: S1 또는 S2 기록에 GRASP `ok`가 있음, Astra 관문 G5 통과.
 - S4: 최신 유효 dev에서 approach_miss+grasp_miss+place_off_conveyor ≥ 3이고 이 묶음이 가장 많은 실패.
 - S5: l2 infra_fail이 서로 다른 행에서 2회 이상(tier 무관), 또는 어떤 전략의 HANDOFF가 `blocker: l2_env`. 목표를 보내기 전에 conductor가 h1 사전 점검(`run_benchmark_cell.py --task h1 --prepare_only`로 Run 이름·행 확인 + h1 smoke 1행)을 하고, 실패하면 BLOCKED + `runs/ALERT`.
