@@ -120,11 +120,11 @@ def _strategy_toml(repo: Path, strategy: str) -> dict:
 
 
 def load_spec(repo: Path, strategy: str, tier: str, task: str = "l2", cell: str = "train",
-              timeout_s: int | None = None) -> RunSpec:
+              timeout_s: int | None = None, conf: dict | None = None) -> RunSpec:
     guard.check_strategy(strategy)
     if tier not in SLICES:
         raise ValueError(f"no tier {tier!r}")
-    conf = _strategy_toml(repo, strategy)
+    conf = conf if conf is not None else _strategy_toml(repo, strategy)
     path = conf["path"]
     if path == "registered":
         if tier not in HIDDEN_TIERS:
@@ -537,15 +537,17 @@ def too_late(repo: Path, spec: RunSpec, now: datetime | None = None) -> str | No
         return None
     try:
         state = json.loads(state_path.read_text())
-        sec_ep = float(json.loads(report_path.read_text()).get("sec_per_episode", 120)) if report_path.is_file() \
-            else 120.0
+        sec_ep = float(state.get("sec_per_episode") or (json.loads(report_path.read_text()).get(
+            "sec_per_episode", 120) if report_path.is_file() else 120.0))
         limits = [datetime.fromisoformat(state[k]) for k in ("deadline_at", "freeze_at") if state.get(k)]
     except (ValueError, TypeError, OSError):
         return None
-    if state.get("strategy") not in (None, spec.strategy) or not limits:
+    now = now or now_kst()
+    if state.get("strategy") not in (None, spec.strategy) or not limits or \
+            any(limit.date() != now.date() for limit in limits):  # another day's (rehearsal) state
         return None
     from datetime import timedelta
-    end = (now or now_kst()) + timedelta(minutes=run_minutes(planned_rows(spec.tier, spec.path, spec.slices),
+    end = now + timedelta(minutes=run_minutes(planned_rows(spec.tier, spec.path, spec.slices),
                                                              sec_ep_for(spec.strategy, sec_ep)))
     limit = min(limits)
     return f"estimated end {end:%H:%M} is after {limit:%H:%M}" if end > limit else None
@@ -571,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[harness.run] not started: {late}. Write HANDOFF.md instead (AGENTS.md 8).", flush=True)
             return 3
     signal.signal(signal.SIGTERM, lambda *_: STOP.set())
+    signal.signal(signal.SIGHUP, lambda *_: STOP.set())  # its terminal (the agent's session) went away
     rec = run_cell(spec, config_from_env(args.repo))
     hidden = rec.tier in HIDDEN_TIERS
     print(json.dumps({k: getattr(rec, k) for k in ("run_id", "status", "planned", "completed", "successes", "note")}

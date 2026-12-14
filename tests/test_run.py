@@ -348,3 +348,16 @@ def test_strategy_toml_can_override_the_rows_of_a_tier(cfg):
     (cfg.repo / "strategies/s0-smoke/strategy.toml").write_text('path = "server"\npolicy = "p:C"\n[slices]\nsmoke = { a = [3, 1] }\n')
     with pytest.raises(ValueError):
         R.load_spec(cfg.repo, "s0-smoke", "smoke")
+
+
+def test_too_late_ignores_another_days_state_and_prefers_the_state_sec_ep(cfg):
+    from datetime import datetime
+    from harness.clock import KST
+    (cfg.repo / "runs").mkdir(exist_ok=True)
+    (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
+        {"strategy": "s0-smoke", "deadline_at": "2026-12-14T12:00:00+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}))
+    spec = R.load_spec(cfg.repo, "s0-smoke", "smoke")
+    assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 59, tzinfo=KST)) is None
+    (cfg.repo / "runs/conductor_state.json").write_text(json.dumps(
+        {"strategy": "s0-smoke", "sec_per_episode": 600, "deadline_at": "2026-12-15T12:00:00+09:00"}))
+    assert R.too_late(cfg.repo, spec, datetime(2026, 12, 15, 11, 40, tzinfo=KST))  # 2*600*1.2 s + 2 min = 26 min

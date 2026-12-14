@@ -32,3 +32,20 @@
 | 22 | hard_stop 때 목표 pause, freeze 때 목표 clear (G11) | 대체 | 세션을 종료하고 평가를 중지. Codex에 pause/clear CLI가 있는지는 확인하지 못함 |
 
 검수 중 시험이 한 번 5건 실패했다. 다시 돌렸을 때는 재현되지 않았는데, 같은 시각에 검수 에이전트가 같은 저장소에서 pytest를 돌린 것으로 보인다.
+
+## 수정분 재검수 (새 Claude 검수 에이전트, 별도 worktree에서 재현)
+
+수정 커밋 402e662를 다시 검수했다. 고친 것으로 확인된 항목: #1 유휴 판정, #2 best에서 시작, #11 flush, #14 yaml 블록, #18 동결 조기 종료. SIGTERM으로 실행이 멈추는 경로와 session id 파싱도 확인됐다. 새로 나온 10건은 모두 반영했고, `uv run pytest` 결과는 123 passed.
+
+| # | 지적 | 반영 |
+|---|---|---|
+| R1 | S5 사전 점검이 항상 실패한다. 실행 시점에는 `strategies/s5-h1-planb/`가 작업 트리에 없음 | toml을 `strategy/s5-h1-planb`(없으면 `origin/…`)에서 `git show`로 읽음. `load_spec(conf=)` 추가 |
+| R2 | 리허설 날의 `runs/conductor_*.json`이 당일 실행을 막음 | 두 파일에 날짜를 넣고 다른 날짜는 무시. `too_late`도 같음. RUNBOOK 정리 목록에 추가 |
+| R3 | 재시작하면 `handoffs`가 비어 l2_env 경로 전환이 사라짐 | 끝난 전략의 HANDOFF를 브랜치에서 다시 읽음 |
+| R4 | 재개가 살아 있는 Codex를 죽이고 목표를 새로 보냄. 진행 중 평가가 두 개가 될 수 있음 | tmux `has-session`이 성공하면 다시 붙음(`started_ms`·보낸 steer는 state에 저장). 아니면 평가를 멈춘 뒤 목표를 새로 보냄 |
+| R5 | `stop_eval`이 kill 경쟁 상태에서 `ProcessLookupError`로 conductor를 죽임 | kill을 감싸 처리. 호스트 pid가 없어도 marker가 있으면 컨테이너 안에서 죽이고 marker를 지움 |
+| R6 | best 태그에는 이전 HANDOFF가 없어 다음 에이전트가 못 봄. S5가 l2 스킬 없이 시작 | 끝난 전략의 `strategies/<s>/`를 새 브랜치로 가져옴. S5 코드 기반 = l2 best |
+| R7 | `reset --hard`가 현장 하네스 수정을 지움. 시작 커밋 이후의 main 수정이 빠짐. `index.lock` 때문에 크래시 | 에이전트 경로만 되돌리고 나머지는 stash + ALERT. 새 브랜치 = 시작 브랜치(하네스) + best의 `policy/`. 오래된 `index.lock`은 제거. 실패하면 SKIPPED + ALERT. root를 날짜별 파일에 저장 |
+| R8 | 세션을 먼저 닫으면 평가 marker의 pid가 죽어 컨테이너 안 벤치가 남음 | 평가를 먼저 멈추고 그다음 세션을 닫음. SIGHUP도 중지 신호로 받음 |
+| R9 | steer의 `best_successes`가 마지막 기록이 무효 dev일 때 틀림 | 마지막 실행을 뺀 유효 dev의 최댓값 |
+| R10 | `too_late`가 conductor.toml의 `sec_per_episode`를 모름. 새로 clone한 저장소에는 `strategy/*`가 없음 | state에 `sec_per_episode`를 저장. `origin/strategy/<id>`로 대체 |

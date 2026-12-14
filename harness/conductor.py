@@ -15,6 +15,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -32,7 +33,8 @@ ORDER = ["s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception", "s5-h
 CAPS = {"s1-skills": (5, 2), "s2-verifier": (3, 2), "s3-astra-recovery": (5, 3), "s4-perception": (2, 2),
         "s5-h1-planb": (2, 1)}
 BOX_MIN = {"s1-skills": 45, "s2-verifier": 35, "s3-astra-recovery": 70, "s4-perception": 30, "s5-h1-planb": 40}
-INHERITS = {"s2-verifier": ["s1-skills"], "s3-astra-recovery": ["s1-skills", "s2-verifier"],
+INHERITS = {"s5-h1-planb": ["s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception"],  # code base only
+            "s2-verifier": ["s1-skills"], "s3-astra-recovery": ["s1-skills", "s2-verifier"],
             "s4-perception": ["s1-skills", "s2-verifier", "s3-astra-recovery"]}
 POSITION_FAILURES = ("approach_miss", "grasp_miss", "place_off_conveyor")
 GRASP_FAILURES = ("grasp_miss", "grasp_slip", "lift_fail")
@@ -323,6 +325,15 @@ class TmuxGoalDriver:
         time.sleep(float(os.environ.get("CONDUCTOR_TUI_WAIT_S", "8")))
         self._type(f"/goal {goal_line}")
 
+    def reattach(self, strategy: str, goal_line: str, started_ms: int) -> bool:
+        """After a conductor restart: keep the agent if its session is still alive."""
+        session = f"dexbench-{strategy}"
+        alive = self.run([*shlex.split(self.tmux), "has-session", "-t", session], check=False, capture_output=True)
+        if getattr(alive, "returncode", 1) != 0 or not started_ms:
+            return False
+        self.session, self.goal_line, self.started_ms, self.retyped = session, goal_line, started_ms, True
+        return True
+
     def _type(self, text: str) -> None:
         self._tmux("send-keys", "-t", self.session, "-l", text)
         self._tmux("send-keys", "-t", self.session, "Enter")
@@ -423,11 +434,13 @@ class ExecResumeDriver:
 # ---------- handoff ----------
 
 def read_handoff(repo: Path, strategy: str) -> dict | None:
-    """Keys of the first ```yaml block of HANDOFF.md (the free text below it is not read)."""
     path = repo / "strategies" / strategy / "HANDOFF.md"
-    if not path.is_file():
-        return None
-    block = re.search(r"```ya?ml\s*\n(.*?)```", path.read_text(), re.S)
+    return parse_handoff(path.read_text()) if path.is_file() else None
+
+
+def parse_handoff(text: str) -> dict | None:
+    """Keys of the first ```yaml block of a HANDOFF.md (the free text below it is not read)."""
+    block = re.search(r"```ya?ml\s*\n(.*?)```", text, re.S)
     if not block:
         return None
     out = {}
@@ -467,34 +480,69 @@ def _ref_exists(repo: Path, ref: str) -> bool:
     return _git(repo, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}", check=False).returncode == 0
 
 
-def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | None = None) -> str:
-    """``strategy/<id>`` reset to ``base_ref`` (the baseline's best, so its code is what the strategy starts
-    from) on a clean tree, with ``strategies/<id>/`` taken from the existing branch (or ``base_ref``), the plan's
-    policy path written into its strategy.toml, committed, and tagged ``start/<id>``. Returns a note."""
-    branch = f"strategy/{strategy}"
-    files_from = f"refs/heads/{branch}" if _ref_exists(repo, f"refs/heads/{branch}") else base_ref
-    files_sha = _git(repo, "rev-parse", files_from).stdout.strip()
-    _git(repo, "reset", "-q", "--hard")                       # the last strategy's uncommitted leftovers
-    _git(repo, "clean", "-fdq", "--", "policy", "tests/policy", "strategies")
-    _git(repo, "checkout", "-q", "-B", branch, base_ref)
-    note = ""
-    rel = f"strategies/{strategy}"
-    if _git(repo, "cat-file", "-e", f"{files_sha}:{rel}", check=False).returncode == 0:
-        _git(repo, "checkout", files_sha, "--", rel)
-    toml = repo / rel / "strategy.toml"
+def strategy_ref(repo: Path, strategy: str) -> str | None:
+    """Where ``strategies/<id>/`` lives: the local ``strategy/<id>`` branch, else ``origin/strategy/<id>`` (fresh clone)."""
+    for ref in (f"refs/heads/strategy/{strategy}", f"refs/remotes/origin/strategy/{strategy}"):
+        if _ref_exists(repo, ref):
+            return ref
+    return None
+
+
+def _show(repo: Path, ref: str, rel: str) -> str | None:
+    done = _git(repo, "show", f"{ref}:{rel}", check=False)
+    return done.stdout if done.returncode == 0 else None
+
+
+OWN = ("policy", "tests/policy", "strategies")   # what an agent may change (AGENTS.md 4); everything else is the harness
+
+
+def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | None = None,
+                   root_ref: str | None = None, known: tuple[str, ...] = ()) -> str:
+    """``strategy/<id>`` = the harness as on ``root_ref`` (so a hotfix committed there is in), the code of
+    ``base_ref`` (the baseline's best) in ``policy/`` and ``tests/policy/``, and ``strategies/<s>/`` from every
+    ``strategy/<s>`` branch in ``known`` + this one (settings, earlier HANDOFFs). Uncommitted changes in the agent's
+    paths are dropped; uncommitted changes elsewhere are stashed and reported. ``path`` in this strategy's toml is
+    set from the gates. Committed and tagged ``start/<id>``. Returns a note."""
+    notes = []
+    lock = repo / ".git" / "index.lock"
+    if lock.is_file() and time.time() - lock.stat().st_mtime > 120:  # left by a killed git
+        lock.unlink()
+    _git(repo, "checkout", "-q", "HEAD", "--", *[d for d in OWN if (repo / d).exists()], check=False)
+    _git(repo, "clean", "-fdq", "--", *[d for d in OWN if (repo / d).exists()], check=False)
+    dirty = _git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip()
+    if dirty:
+        _git(repo, "stash", "push", "-q", "-m", f"conductor before {strategy}")
+        notes.append(f"stashed uncommitted harness changes ({dirty.splitlines()[0]} ...): commit them to the root branch")
+    root_ref = root_ref or base_ref
+    sources = {}  # resolved before strategy/<id> itself is reset below
+    for s in dict.fromkeys([*known, strategy]):
+        ref = strategy_ref(repo, s)
+        if ref and _git(repo, "cat-file", "-e", f"{ref}:strategies/{s}", check=False).returncode == 0:
+            sources[s] = _git(repo, "rev-parse", ref).stdout.strip()
+    base_sha = _git(repo, "rev-parse", f"{base_ref}^{{commit}}").stdout.strip()
+    _git(repo, "checkout", "-q", "-B", f"strategy/{strategy}", root_ref)
+    for own in ("policy", "tests/policy"):
+        _git(repo, "rm", "-r", "-q", "--ignore-unmatch", "--", own)
+        shutil.rmtree(repo / own, ignore_errors=True)
+        if _git(repo, "cat-file", "-e", f"{base_sha}:{own}", check=False).returncode == 0:
+            _git(repo, "checkout", base_sha, "--", own)
+    for s, sha in sources.items():
+        _git(repo, "checkout", sha, "--", f"strategies/{s}")
+    toml = repo / "strategies" / strategy / "strategy.toml"
     if policy_path in ("A", "B") and toml.is_file():
         text = toml.read_text()
         want = "inproc" if policy_path == "A" else "server"
         new = re.sub(r'(?m)^path\s*=\s*"(inproc|server)"', f'path = "{want}"', text)
         if new != text:
             toml.write_text(new)
-            note = f"strategy.toml path set to {want}"
+            notes.append(f"strategy.toml path set to {want}")
     elif not toml.is_file():
-        note = f"no {rel}/strategy.toml"
-    _git(repo, "add", "-A", "--", rel, check=False)
-    _git(repo, "commit", "-q", "--no-verify", "-m", f"start {strategy} from {base_ref}", check=False)
+        notes.append(f"no strategies/{strategy}/strategy.toml")
+    _git(repo, "add", "-A", "--", *[d for d in OWN if (repo / d).exists()], check=False)
+    _git(repo, "commit", "-q", "--no-verify", "-m", f"start {strategy}: harness {root_ref}, policy {base_ref}",
+         check=False)
     _git(repo, "tag", "-f", f"start/{strategy}")
-    return note
+    return "; ".join(notes)
 
 
 def _lenient(template: str, values: dict) -> str:
@@ -517,8 +565,8 @@ def steer_values(values: dict, strategy: str, mine: list[dict], action: "Action"
     """Every ``{{name}}`` the steer templates use, from the ledger and the clock."""
     last = mine[-1] if mine else {}
     prev = mine[-2] if len(mine) > 1 else {}
-    devs = [r for r in mine if valid_dev(r)]
-    best = max([r["successes"] for r in devs[:-1]] or [values["B"] if isinstance(values["B"], int) else 0])
+    earlier = [r["successes"] for r in mine if valid_dev(r) and r.get("run_id") != last.get("run_id")]
+    best = max(earlier or [values["B"] if isinstance(values["B"], int) else 0])
     spent, reserved = astra
     available = max(0.0, max_usd - spent - reserved)
     return {**values, "strategy": strategy, "run_id": last.get("run_id", "none"),
@@ -586,17 +634,29 @@ def stop_eval(repo: Path, kill_in_container: Callable[[str], None] = lambda run_
               sleep: Callable[[float], None] = time.sleep) -> str | None:
     """SIGTERM the in-flight run (it kills the benchmark and still writes its ledger line), SIGKILL it after
     ``wait_s``, and kill its processes in the container by run id. Returns the run id it stopped."""
-    active = active_eval(repo)
-    if not active:
+    path = repo / "runs" / "active_eval.json"
+    try:
+        active = json.loads(path.read_text())
+    except (OSError, ValueError):
         return None
-    os.kill(active["pid"], signal.SIGTERM)
-    for _ in range(int(wait_s)):
-        if not _pid_alive(active["pid"]):
-            break
-        sleep(1)
-    else:
-        os.kill(active["pid"], signal.SIGKILL)
-    kill_in_container(active.get("run_id", ""))
+    pid = active.get("pid")
+
+    def kill(sig) -> None:
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, TypeError):  # it ended on its own meanwhile
+            pass
+    if isinstance(pid, int) and _pid_alive(pid):
+        kill(signal.SIGTERM)
+        for _ in range(int(wait_s)):
+            if not _pid_alive(pid):
+                break
+            sleep(1)
+        else:
+            kill(signal.SIGKILL)
+    if active.get("run_id"):  # even when the host process is gone, its benchmark may still run in the container
+        kill_in_container(active["run_id"])
+    path.unlink(missing_ok=True)
     return active.get("run_id")
 
 
@@ -616,10 +676,23 @@ class Conductor:
         self.base_freeze = freeze_at(self.day, plan.sec_per_episode, plan.final_rows)
         self.freeze = self.base_freeze
         self.hard_stop = at(self.day, HARD_STOP)
-        self.root = _git(repo, "rev-parse", "HEAD").stdout.strip()
         self.log_path = repo / "runs" / "conductor.log"
         self.done_path = repo / "runs" / "conductor_done.json"
+        self.today = self.day.strftime("%Y-%m-%d")
+        done = self._done_file()
+        if done.get("root"):
+            self.root = done["root"]
+        else:  # the branch checked out when the conductor first starts today (harness hotfixes go there)
+            head = _git(repo, "symbolic-ref", "-q", "--short", "HEAD", check=False).stdout.strip()
+            self.root = head if head and not head.startswith("strategy/") else \
+                _git(repo, "rev-parse", "HEAD").stdout.strip()
+            self._write_done({"date": self.today, "root": self.root, "done": {}})
         self.activity = self.day
+        for strategy in self._done():  # handoffs of strategies finished before a restart (l2_env routing)
+            ref = strategy_ref(repo, strategy)
+            text = _show(repo, ref, f"strategies/{strategy}/HANDOFF.md") if ref else None
+            if text:
+                self.handoffs[strategy] = parse_handoff(text) or {}
 
     def log(self, text: str) -> None:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -633,17 +706,25 @@ class Conductor:
         (self.repo / "runs").mkdir(exist_ok=True)
         self._state_path().write_text(json.dumps(values, ensure_ascii=False, indent=1))
 
-    def _done(self) -> dict:
+    def _done_file(self) -> dict:
+        """``{"date", "root", "done": {strategy: outcome}}``; a file from another day (a rehearsal) is ignored."""
         try:
-            return json.loads(self.done_path.read_text())
+            data = json.loads(self.done_path.read_text())
         except (OSError, ValueError):
             return {}
+        return data if isinstance(data, dict) and data.get("date") == self.today else {}
+
+    def _write_done(self, data: dict) -> None:
+        self.done_path.parent.mkdir(parents=True, exist_ok=True)
+        self.done_path.write_text(json.dumps(data))
+
+    def _done(self) -> dict:
+        return self._done_file().get("done", {})
 
     def _mark_done(self, strategy: str, outcome: str) -> None:
-        done = self._done()
-        done[strategy] = outcome
-        self.done_path.parent.mkdir(parents=True, exist_ok=True)
-        self.done_path.write_text(json.dumps(done))
+        data = self._done_file() or {"date": self.today, "root": self.root, "done": {}}
+        data["done"][strategy] = outcome
+        self._write_done(data)
 
     def _freeze_now(self, records: list[dict]) -> datetime:
         """The freeze, earlier when S3 holds the l2 best (its episodes take x1.5 in the final evaluation)."""
@@ -684,7 +765,7 @@ class Conductor:
             state = json.loads(self._state_path().read_text())
         except (OSError, ValueError):
             state = {}
-        resume = state.get("strategy") == strategy and "started_at" in state
+        resume = state.get("strategy") == strategy and "started_at" in state and state.get("date") == self.today
         if not resume:
             ok, why = entry_check(strategy, records, self.handoffs, self.now(), self.freeze,
                                   self.plan.sec_per_episode, self.plan.astra_ok, self.plan.policy_path)
@@ -700,11 +781,21 @@ class Conductor:
         if resume:
             start, box_end = datetime.fromisoformat(state["started_at"]), datetime.fromisoformat(state["deadline_at"])
             before_n = int(state.get("ledger_lines_before", 0))
+            self.sent |= set(state.get("sent", []))
             self.log(f"{strategy}: resumed after a conductor restart")
         else:
-            note = prepare_branch(self.repo, strategy, baseline_ref or self.root, self.plan.policy_path)
+            try:
+                note = prepare_branch(self.repo, strategy, baseline_ref or self.root, self.plan.policy_path,
+                                      root_ref=self.root, known=tuple(self._done()))
+            except subprocess.CalledProcessError as error:
+                (self.repo / "runs" / "ALERT").write_text(f"{self.now()} {strategy}: branch setup failed: "
+                                                          f"{error.stderr or error}\n")
+                self.log(f"{strategy}: SKIPPED (branch setup failed)")
+                return "SKIPPED"
             if note:
                 self.log(f"{strategy}: {note}")
+                if "stashed" in note:
+                    (self.repo / "runs" / "ALERT").write_text(f"{self.now()} {strategy}: {note}\n")
             start = self.now()
             box_end = min(start + time_box(strategy, self.plan.sec_per_episode),
                           last_end(strategy, self.freeze, self.plan.sec_per_episode, self.plan.astra_ok))
@@ -718,16 +809,26 @@ class Conductor:
                   or f"l2 rows lost to infra_fail: {infra_rows(records)}"}
         goal = one_line(render((self.repo / "prompts" / "goals" / f"{strategy}.md").read_text(), values))
 
-        def save_state() -> None:
-            self._state(strategy=strategy, deadline_kst=box_end.strftime("%H:%M"),
-                        freeze_at_kst=self.freeze.strftime("%H:%M"), deadline_at=box_end.isoformat(),
-                        freeze_at=self.freeze.isoformat(), B=values["B"], target=target,
-                        started_at=start.isoformat(timespec="seconds"), ledger_lines_before=before_n)
-        save_state()
         driver = self.driver_factory()
-        driver.start(strategy, goal)
+
+        def save_state() -> None:
+            self._state(date=self.today, strategy=strategy, deadline_kst=box_end.strftime("%H:%M"),
+                        freeze_at_kst=self.freeze.strftime("%H:%M"), deadline_at=box_end.isoformat(),
+                        freeze_at=self.freeze.isoformat(), sec_per_episode=self.plan.sec_per_episode,
+                        B=values["B"], target=target, started_at=start.isoformat(timespec="seconds"),
+                        ledger_lines_before=before_n, sent=sorted(k for k in self.sent if k.startswith(strategy)),
+                        goal_started_ms=getattr(driver, "started_ms", 0))
+        reattached = resume and getattr(driver, "reattach", None) and \
+            driver.reattach(strategy, goal, int(state.get("goal_started_ms") or 0))
+        if reattached:
+            self.log(f"{strategy}: reattached to the running Codex session")
+        else:
+            if resume and self.evaluating(strategy):  # a fresh agent must not start a second benchmark
+                self.log(f"{strategy}: stopped run {self.stop()} before restarting the goal")
+            driver.start(strategy, goal)
+            self.log(f"{strategy}: goal sent (B={values['B']}, target={target}, box until {values['deadline_kst']})")
+        save_state()
         self.activity = self.now()
-        self.log(f"{strategy}: goal sent (B={values['B']}, target={target}, box until {values['deadline_kst']})")
         handoff_at, outcome, paused = None, None, 0
         while True:
             self.sleep(self.plan.poll_s)
@@ -767,6 +868,7 @@ class Conductor:
                     "[STEER: RESUME] 목표가 멈춰 있다. 목표를 이어서 진행하고, 할 일이 없으면 HANDOFF.md를 쓰고 끝내라."
                 driver.steer(text)
                 self.sent.add(action.key)
+                save_state()
                 self.activity = now
                 self.log(f"{strategy}: steer {action.steer} ({action.reason})")
                 if action.kind in ("HANDOFF", "FREEZE"):
@@ -776,10 +878,10 @@ class Conductor:
                     now - handoff_at > timedelta(minutes=5 if action.kind == "FREEZE" else 3):
                 action = Action("FREEZE_DONE" if action.kind == "FREEZE" else "NEXT", action.reason)
             if action.kind in ("NEXT", "ROUTE_BLOCKED", "STOP_ALL", "HALT", "FREEZE_DONE"):
-                driver.stop()
-                if self.evaluating(strategy):
-                    stopped = self.stop()
+                stopped = self.stop()  # before the session: its death could orphan the benchmark
+                if stopped:
                     self.log(f"{strategy}: stopped run {stopped} ({action.kind})")
+                driver.stop()
                 if action.kind == "HALT":
                     (self.repo / "runs" / "ALERT").write_text(f"{now} Codex usage limit during {strategy}\n")
                 fallback = {"ROUTE_BLOCKED": "BLOCKED", "HALT": "USAGE_LIMIT", "STOP_ALL": "TIME_LIMIT",
@@ -817,7 +919,11 @@ def h1_preflight(repo: Path, cfg) -> tuple[bool, str]:
     """S5's P6 check: the benchmark accepts an h1 cell with S5's policy (``--prepare_only``: no episodes run)."""
     from harness.run import build_argv, load_spec
     try:
-        spec = load_spec(repo, "s5-h1-planb", "smoke", task="h1")
+        ref = strategy_ref(repo, "s5-h1-planb")
+        text = _show(repo, ref, "strategies/s5-h1-planb/strategy.toml") if ref else None
+        if text is None:
+            return False, "no strategies/s5-h1-planb/strategy.toml on strategy/s5-h1-planb"
+        spec = load_spec(repo, "s5-h1-planb", "smoke", task="h1", conf=tomllib.loads(text))
         argv = build_argv(spec, cfg, f"preflight-{int(time.time())}", "preflight")
         if spec.path == "inproc":  # the shell form keeps the benchmark command in its last argument
             argv[-1] = argv[-1].replace(" -- --viz", " --prepare_only -- --viz", 1)

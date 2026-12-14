@@ -2,6 +2,7 @@ import json
 import shutil
 import sqlite3
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -430,13 +431,99 @@ def test_paused_twice_sends_one_resume(crepo, monkeypatch):
 def test_restart_skips_finished_strategies_and_resumes_the_current_one(crepo, monkeypatch):
     _gitenv(monkeypatch)
     (crepo / "runs").mkdir(exist_ok=True)
-    (crepo / "runs/conductor_done.json").write_text('{"s1-skills": "NEXT"}')
+    (crepo / "runs/conductor_done.json").write_text('{"date": "2026-12-15", "root": "main", "done": {"s1-skills": "NEXT"}}')
     d = FakeDriver(["complete"])
     cond, _ = make(crepo, d, plan=C.Plan(order=["s1-skills", "s2-verifier"], model="m", sec_per_episode=60,
                                          poll_s=0, astra_ok=True))
     (crepo / "runs/conductor_state.json").write_text(json.dumps(
-        {"strategy": "s2-verifier", "started_at": DAY.isoformat(), "deadline_at": (DAY + timedelta(minutes=35)).isoformat(),
+        {"date": "2026-12-15", "strategy": "s2-verifier", "started_at": DAY.isoformat(), "deadline_at": (DAY + timedelta(minutes=35)).isoformat(),
          "ledger_lines_before": 0}))
     assert cond.run_all() == "DONE"
-    assert json.loads((crepo / "runs/conductor_done.json").read_text())["s2-verifier"] == "NEXT"
+    assert json.loads((crepo / "runs/conductor_done.json").read_text())["done"]["s2-verifier"] == "NEXT"
     assert "s2-verifier" in d.goal                     # resumed without entry check or a new branch
+
+
+# ---------- re-review fixes ----------
+
+def test_s5_preflight_reads_its_toml_from_the_strategy_branch(crepo, monkeypatch, cfg):
+    _gitenv(monkeypatch)
+    assert C.h1_preflight(crepo, cfg)[0] is False                    # no branch: a clear reason, not a crash
+    git(crepo, "checkout", "-q", "-b", "strategy/s5-h1-planb")
+    (crepo / "strategies/s5-h1-planb").mkdir(parents=True)
+    (crepo / "strategies/s5-h1-planb/strategy.toml").write_text('path = "server"\npolicy = "policy.h1.main:Policy"\n')
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "s5"); git(crepo, "checkout", "-q", "main")
+    ok, why = C.h1_preflight(crepo, cfg)                              # fake docker exits 0
+    assert ok, why
+    log = (cfg.repo.parent / "docker.log").read_text() if (cfg.repo.parent / "docker.log").exists() else ""
+    assert "--prepare_only" in log and "h1" in log
+
+
+def test_another_days_conductor_files_are_ignored(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    (crepo / "runs").mkdir(exist_ok=True)
+    (crepo / "runs/conductor_done.json").write_text('{"date": "2026-12-14", "root": "x", "done": {"s1-skills": "NEXT"}}')
+    (crepo / "runs/conductor_state.json").write_text(json.dumps(
+        {"date": "2026-12-14", "strategy": "s1-skills", "started_at": "2026-12-14T09:00:00",
+         "deadline_at": "2026-12-14T09:45:00", "ledger_lines_before": 0}))
+    d = FakeDriver(["complete"])
+    cond, _ = make(crepo, d)
+    assert cond.run_all() == "DONE" and d.goal and "s1-skills" in d.goal   # ran today, not skipped or resumed
+
+
+def test_restart_reloads_finished_handoffs_for_l2_env_routing(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    git(crepo, "checkout", "-q", "-b", "strategy/s1-skills")
+    (crepo / "strategies/s1-skills").mkdir(parents=True)
+    (crepo / "strategies/s1-skills/HANDOFF.md").write_text("```yaml\nstrategy: s1-skills\noutcome: BLOCKED\nblocker: l2_env\n```\n")
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "h"); git(crepo, "checkout", "-q", "main")
+    (crepo / "runs").mkdir(exist_ok=True)
+    (crepo / "runs/conductor_done.json").write_text('{"date": "2026-12-15", "root": "main", "done": {"s1-skills": "ROUTE_BLOCKED"}}')
+    cond, _ = make(crepo, FakeDriver([]))
+    assert cond.handoffs["s1-skills"]["blocker"] == "l2_env"
+
+
+def test_prepare_branch_keeps_harness_hotfix_and_earlier_handoffs(crepo, monkeypatch):
+    _gitenv(monkeypatch)
+    git(crepo, "checkout", "-q", "-b", "strategy/s1-skills")
+    (crepo / "policy/p.py").write_text("S1\n")
+    (crepo / "strategies/s1-skills").mkdir(parents=True)
+    (crepo / "strategies/s1-skills/HANDOFF.md").write_text("```yaml\nstrategy: s1-skills\noutcome: STALLED\n```\n")
+    git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", "s1"); git(crepo, "tag", "best/s1-skills")
+    git(crepo, "checkout", "-q", "main")
+    (crepo / "harness/run.py").write_text("# hotfix\n")
+    git(crepo, "commit", "-qam", "hotfix on main")
+    git(crepo, "checkout", "-q", "strategy/s1-skills")
+    (crepo / "prompts/x.md").write_text("uncommitted harness edit\n")
+    note = C.prepare_branch(crepo, "s2-verifier", "best/s1-skills", root_ref="main", known=("s1-skills",))
+    assert (crepo / "harness/run.py").read_text() == "# hotfix\n" and (crepo / "policy/p.py").read_text() == "S1\n"
+    assert (crepo / "strategies/s1-skills/HANDOFF.md").is_file() and "stashed" in note
+    assert "uncommitted harness edit" in git(crepo, "stash", "show", "-p")
+
+
+def test_stop_eval_survives_a_run_that_ends_on_its_own_and_kills_in_container(tmp_path):
+    (tmp_path / "runs").mkdir()
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    (tmp_path / "runs/active_eval.json").write_text(json.dumps({"pid": proc.pid, "run_id": "R1", "strategy": "s"}))
+    killed = []
+    assert C.stop_eval(tmp_path, killed.append, wait_s=5, sleep=lambda _: proc.poll()) == "R1"
+    proc.wait(timeout=5)
+    assert killed == ["R1"] and not (tmp_path / "runs/active_eval.json").exists()
+    (tmp_path / "runs/active_eval.json").write_text(json.dumps({"pid": 999999, "run_id": "R2", "strategy": "s"}))
+    assert C.stop_eval(tmp_path, killed.append) == "R2" and killed[-1] == "R2"   # host pid gone: still killed inside
+
+
+def test_resume_reattaches_to_a_live_session(tmp_path):
+    def run(argv, **kw):
+        return subprocess.CompletedProcess(argv, 0 if "has-session" in argv else 1)
+    d = C.TmuxGoalDriver(tmp_path, "m", run=run, store=type("S", (), {"latest_since": lambda self, ms: None})())
+    assert d.reattach("s1-skills", "goal", 123) and d.session == "dexbench-s1-skills" and d.started_ms == 123
+    assert not d.reattach("s1-skills", "goal", 0)
+
+
+def test_steer_best_ignores_a_later_invalid_dev():
+    good = rec("s2-verifier", "dev", 5, run_id="g")
+    bad = dict(rec("s2-verifier", "dev", 4, run_id="b"), status="timeout")
+    values = {"B": 3, "target": 6, "baseline_ref": "x", "policy_path": "A", "astra_model": "m",
+              "deadline_kst": "12:00", "freeze_at_kst": "14:00", "blocker_evidence": "x"}
+    vals = C.steer_values(values, "s2-verifier", [good, bad], C.Action("STEER"), DAY, DAY, DAY, 0, (0, 0), "none")
+    assert vals["best_successes"] == 5 and vals["delta"] == "-1"

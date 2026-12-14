@@ -44,7 +44,7 @@ cp harness.example.toml harness.toml   # container, repo_in_container, host_out_
 cp conductor.example.toml conductor.toml   # model은 현장 Codex 모델 목록에서 확인
 ```
 
-- `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다.
+- `results/`에 리허설 기록이 있으면 `results.rehearsal/`로 옮기고 비운다. 남아 있으면 "첫 유효 dev는 best 태그" 규칙이 깨진다. 같은 폴더에서 리허설을 했다면 `runs/conductor_*.json`, `runs/active_eval.json`, `runs/ALERT`, 리허설 태그(`best/*`, `start/*`)도 지운다. conductor는 다른 날짜의 상태 파일을 무시하지만, 태그는 남는다.
 - 환경변수 `OPENAI_API_KEY`, `ASTRA_USD_PER_MTOK_IN`, `ASTRA_USD_PER_MTOK_OUT`을 conductor를 띄울 셸에서 export한다. conductor가 띄우는 `tmux -L dexbench` 서버가 이 환경을 물려받는다. 키는 argv나 파일에 쓰지 않는다.
 - `codex login` 상태와 `/goal` 사용 가능 여부를 확인한다.
 - `tmux`가 있어야 한다(`which tmux`). 없고 설치도 못 하면 `conductor.toml`에 `driver = "exec"`를 넣는다(`codex exec` + resume, steer가 실행 사이에만 들어감).
@@ -76,7 +76,8 @@ tmux new -s conductor 'uv run python -m harness.conductor --plan conductor.toml'
 
 - Codex 화면 보기: `tmux -L dexbench attach -t dexbench-s1-skills`. 읽기만 하고 빠져나올 때는 `C-b d`.
 - 상태 보는 곳: `runs/conductor.log`(판단·steer), `runs/conductor_state.json`(현재 전략, 마감, 동결), `results/dev.jsonl`, `runs/ALERT`(사람이 필요한 일).
-- conductor가 죽으면 같은 명령으로 다시 띄운다. 끝난 전략은 건너뛰고, 진행 중이던 전략은 같은 마감으로 이어서 감시한다.
+- conductor가 죽으면 같은 명령으로 다시 띄운다. 끝난 전략은 건너뛰고(그 HANDOFF는 다시 읽는다), 진행 중이던 전략은 같은 마감으로 이어서 감시한다. Codex 세션이 살아 있으면 그대로 붙고, 없으면 진행 중인 평가를 멈춘 뒤 목표를 다시 보낸다.
+- 현장에서 하네스를 고쳐야 하면 conductor를 띄울 때의 브랜치(보통 `main`)에 커밋한다. 다음 전략부터 반영된다. 커밋하지 않은 하네스 수정은 전략이 바뀔 때 stash로 옮겨지고 `runs/ALERT`에 남는다.
 - 진행 중인 전략을 처음부터 다시 하려면 `runs/conductor_state.json`을 지우고 다시 띄운다. 이때 그 전략의 상한이 초기화된다.
 - Codex 사용량 한도(HALT, `runs/ALERT`)에 걸리면 한도가 풀린 뒤 다시 띄운다.
 - S5(h1)로 넘어가야 하는 상황인데 `strategies/s5-h1-planb/strategy.toml`의 `[slices]`가 비어 있으면, conductor 사전 점검 출력(`--prepare_only`)에서 h1 Run 이름을 찾는다. 그 이름을 `strategy/s5-h1-planb` 브랜치의 toml에 채우고 커밋한 뒤 다시 띄운다.
