@@ -93,7 +93,7 @@ Strong success criteria let you loop independently. Weak criteria ("make it work
 현재 브랜치·전략 ID, `runs/conductor_state.json`(지금 마감·동결 시각), `runs/onsite/report.json`(`sec_per_episode`, `policy_path`), `results/dev.jsonl` 꼬리, 이전 전략 HANDOFF.md, `best/*` 태그, 최근 `runs/<run_id>/failures.md`.
 
 ### 4. 정책 인터페이스와 단계 기록
-출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다.
+정책은 `strategies/<id>/strategy.toml`의 `policy`(`모듈:클래스`, l2 기본 `policy.main:Policy`)가 가리키는 키트 `dexbench_policy_server.ServedPolicy` 하위 클래스다: `load(checkpoint, options)`, `info()`, `predict(images, state, prompt)`, 그리고 선택적으로 `reset()`(경로 A에서만 에피소드 시작마다 불림; 경로 B는 새 에피소드를 관측으로 감지). 예: `policy/s0.py`의 `HoldPose16`. 경로 A·B 모두 같은 클래스를 쓴다(A는 `policy/inproc.py`가 벤치 프로세스 안에서 부름). 출력은 정확히 `(16, 62)` 유한 절대 목표(rad), 관절 순서는 `harness/contract.py`. 에피소드 시작에 정책의 가변 상태를 모두 초기화하고, 에피소드 사이에 정보를 넘기지 않는다.
 정책은 환경변수 `DEXBENCH_TRACE_PATH`가 가리키는 파일에 한 줄 JSON을 덧붙인다: `{"episode": N, "stage": S, "event": "enter"|"ok"|"fail", "failure_type": F|null, "t": 시뮬레이션 초}`. `N`은 이 실행에서 정책이 시작한 에피소드 순번(0부터, 경로 A는 `reset()`마다, 경로 B는 새 에피소드를 감지할 때마다 +1)이고, 하네스는 N번째 에피소드를 실행 순서상 N번째 결과 행에 붙인다. `episode`가 없는 줄은 버려진다. `S` ∈ APPROACH, GRASP, LIFT_VERIFY, EXTRACT, TRANSFER, LOWER, SETTLE. `F` ∈ approach_miss, grasp_miss, grasp_slip, lift_fail, extract_collision, transfer_drop, place_off_conveyor, place_tilt, timeout, unknown. 하네스는 이것으로 `failures.md`와 전환 판단을 만든다. 설정 플래그는 환경변수 `DEXBENCH_STRATEGY_FLAGS`(JSON)로 읽는다. `strategy.toml`은 conductor가 시작할 때 `start/<id>` 태그로 고정하므로 고쳐도 실행에 반영되지 않는다.
 
 ### 5. 실험 루프
