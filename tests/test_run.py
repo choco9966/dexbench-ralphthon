@@ -412,3 +412,35 @@ def test_inproc_argv_passes_astra_settings_by_name(cfg, monkeypatch):
     pairs = {argv[i + 1] for i, a in enumerate(argv) if a == "-e"}
     assert {"ASTRA_USD_PER_MTOK_IN", "ASTRA_MODEL"} <= pairs and "12" not in argv
     assert sum(p.startswith("ASTRA_LEDGER_PATH") for p in pairs) == 1
+
+
+def _bench_row(index, success, terminated_by, events):
+    return {"replay_source_record_index": index, "success": success, "terminated_by": terminated_by,
+            "progress": {"overall_score": 0.0, "all_complete": success, "events": events}}
+
+
+def _ev(step, name, seq="handling", criteria="lift_to_conveyor", idx=0):
+    return {"step": step, "criteria_name": criteria, "sequence_name": seq, "predicate_index": idx,
+            "predicate_name": name, "score_delta": 0.25}
+
+
+def test_parse_rows_reads_benchmark_stages_and_termination(tmp_path):
+    d = tmp_path / "arena" / "train_0"
+    d.mkdir(parents=True)
+    rows = [_bench_row(10, 0, ["object_dropped"], [_ev(130, "object_lifted(min_height_gain_m=0.02)")]),
+            _bench_row(11, 1, ["success"], [_ev(140, "object_lifted(min_height_gain_m=0.02)"),
+                                            _ev(220, "package_clear_of_cage", idx=1),
+                                            _ev(390, "object_settled_on_conveyor(hold_time_s=0.5)", seq="placement"),
+                                            _ev(390, "object_settled_on_conveyor(hold_time_s=0.5)", seq="x",
+                                                criteria="success")]),
+            _bench_row(12, 0, ["time_out"], []),
+            {"replay_source_record_index": 13, "success": 0}]
+    (d / "episode_results.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    out = R.parse_rows(tmp_path / "arena")
+    assert [r.get("bench_stage") for r in out] == ["LIFTED", "PLACED", "NONE", None]
+    assert [r.get("terminated_by") for r in out] == ["object_dropped", "success", "time_out", None]
+    assert out[1]["bench_steps"] == {"LIFTED": 140, "CLEAR_OF_CAGE": 220, "PLACED": 390}
+    assert "bench_stage" not in out[3]
+    md = R.failures_markdown(out)
+    assert "| LIFTED | object_dropped | 1 |" in md and "| NONE | time_out | 1 |" in md
+    assert "| ? | ? | 1 |" not in md  # the old-style row is not in the benchmark table

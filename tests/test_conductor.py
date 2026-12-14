@@ -700,3 +700,13 @@ def test_infra_rows_ignore_site_check_runs():
     site = dict(rec("s0-smoke", "smoke", 0, rows=lost, status="infra_fail"))
     ours = dict(rec("s1-skills", "smoke", 0, rows=lost[:1], status="infra_fail"))
     assert C.infra_rows([site]) == 0 and C.infra_rows([site, ours]) == 1
+
+
+def test_grasp_ok_seen_trusts_the_benchmark_over_the_trace():
+    from harness.conductor import grasp_ok_seen
+    claims = {"strategy": "s1-skills", "rows": [{"success": False, "stage": "TRANSFER", "bench_stage": "NONE"}]}
+    lifted = {"strategy": "s1-skills", "rows": [{"success": False, "stage": "GRASP", "bench_stage": "LIFTED"}]}
+    old = {"strategy": "s1-skills", "rows": [{"success": False, "stage": "EXTRACT"}]}
+    assert not grasp_ok_seen([claims], ["s1-skills"])
+    assert grasp_ok_seen([lifted], ["s1-skills"])
+    assert grasp_ok_seen([old], ["s1-skills"])

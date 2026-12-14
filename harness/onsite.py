@@ -86,7 +86,7 @@ def g3(cfg: HarnessConfig, run: Runner) -> dict:
 
 def g5(cfg: HarnessConfig, transport=None) -> dict:
     result = call_astra("Answer by calling the tool.", "Are you ready?", {}, [G5_TOOL], run_id="onsite-g5",
-                        ledger=Ledger(cfg.host_out_root / ASTRA_LEDGER), max_output_tokens=50, transport=transport)
+                        ledger=Ledger(cfg.host_out_root / ASTRA_LEDGER), max_output_tokens=1000, transport=transport)
     return {"pass": result.ok, "reason": result.reason, "latency_s": round(result.latency_s, 2)}
 
 

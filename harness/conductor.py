@@ -149,9 +149,18 @@ def most_common_failure(rec: dict) -> str | None:
 
 
 def grasp_ok_seen(records: list[dict], strategies: list[str]) -> bool:
+    """Some run of ``strategies`` got the box moving: the benchmark saw it rise (LIFTED or later) or succeed. Rows
+    without a benchmark stage (old runs) fall back to the policy's own trace."""
     later = ("LIFT_VERIFY", "EXTRACT", "TRANSFER", "LOWER", "SETTLE")
-    return any(r.get("strategy") in strategies and (row.get("stage") in later or row.get("success"))
-               for r in records for row in r.get("rows", []))
+    bench_later = ("LIFTED", "CLEAR_OF_CAGE", "OVER_CONVEYOR", "PLACED")
+
+    def moved(row: dict) -> bool:
+        if row.get("success"):
+            return True
+        if row.get("bench_stage") is not None:
+            return row["bench_stage"] in bench_later
+        return row.get("stage") in later
+    return any(r.get("strategy") in strategies and moved(row) for r in records for row in r.get("rows", []))
 
 
 # ---------- decisions ----------
