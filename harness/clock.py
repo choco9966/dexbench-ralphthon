@@ -37,7 +37,10 @@ def status_lines(state: dict | None, now: datetime) -> list[str]:
     if not state:
         return [head, "no runs/conductor_state.json (no conductor deadline)"]
     try:
-        if any(datetime.fromisoformat(state[k]).date() != now.date() for k in ("deadline_at", "freeze_at")):
+        limits = [datetime.fromisoformat(state[k]) for k in ("deadline_at", "freeze_at")]
+        if any(t.tzinfo is None for t in limits):
+            return [head, "runs/conductor_state.json has times without a zone (not written by the conductor)"]
+        if any(t.astimezone(KST).date() != now.date() for t in limits):
             return [head, "runs/conductor_state.json is from another day (no conductor deadline today)"]
         return [head, f"strategy {state.get('strategy')} deadline {_left(state['deadline_at'], now)}, "
                       f"freeze {_left(state['freeze_at'], now)}"]

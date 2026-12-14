@@ -172,3 +172,13 @@ def test_clock_status_ignores_another_days_or_broken_state():
     old = {"strategy": "s1-skills", "deadline_at": "2026-12-14T11:30:00+09:00", "freeze_at": "2026-12-14T14:00:00+09:00"}
     assert "another day" in status_lines(old, now)[1]
     assert "unreadable" in status_lines({"unreadable": True}, now)[1]
+
+
+def test_clock_status_compares_days_in_kst_and_flags_zoneless_times():
+    from datetime import datetime
+    from harness.clock import KST, status_lines
+    now = datetime(2026, 12, 14, 9, 0, tzinfo=KST)
+    utc = {"strategy": "s1-skills", "deadline_at": "2026-12-13T23:30:00+00:00", "freeze_at": "2026-12-14T05:00:00+00:00"}
+    assert "deadline 08:30 (passed)" in status_lines(utc, now)[1]
+    naive = {"strategy": "s1-skills", "deadline_at": "2026-12-14T11:30:00", "freeze_at": "2026-12-14T14:00:00"}
+    assert "without a zone" in status_lines(naive, now)[1]
