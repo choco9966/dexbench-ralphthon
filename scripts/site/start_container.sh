@@ -54,7 +54,8 @@ if "$DOCKER" inspect "$NAME" >/dev/null 2>&1; then
   running=$("$DOCKER" inspect -f '{{.State.Running}}' "$NAME")
   image=$("$DOCKER" inspect -f '{{.Config.Image}}' "$NAME")
   mounts=$("$DOCKER" inspect -f '{{range .Mounts}}{{.Source}} {{end}}' "$NAME")
-  if [ "$running" = true ] && [ "$image" = "$IMAGE" ] && [[ "$mounts" == *"$DEX/outputs"* ]]; then
+  if [ "$running" = true ] && [ "$image" = "$IMAGE" ] && [[ " $mounts" == *" $DEX/outputs "* ]] \
+     && [[ " $mounts" == *" $DEX/assets "* ]] && [[ " $mounts" == *" $HOME_SRC "* ]]; then
     echo "P4 reuse: $NAME already runs $IMAGE with $DEX/outputs mounted"
   else
     echo "P4 FAIL: a container named $NAME exists (running=$running image=$image mounts=$mounts)." >&2
@@ -64,17 +65,26 @@ if "$DOCKER" inspect "$NAME" >/dev/null 2>&1; then
   fi
 else
   "${RUN[@]}" >/dev/null
-  sleep 3
-  if [ "$("$DOCKER" inspect -f '{{.State.Running}}' "$NAME")" != true ]; then
-    echo "P4 FAIL: $NAME exited; its log:" >&2
-    "$DOCKER" logs --tail 30 "$NAME" >&2 || true
-    exit 1
-  fi
+fi
+
+# The entrypoint creates the host user before it sleeps: wait until that user exists (a bare uid passes `id`).
+for _ in $(seq 60); do
+  [ "$("$DOCKER" inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = true ] || break
+  [ "$("$DOCKER" exec "${EXEC_AS[@]}" "$NAME" id -un 2>/dev/null)" = "$USER_NAME" ] && break
+  sleep 1
+done
+if [ "$("$DOCKER" inspect -f '{{.State.Running}}' "$NAME")" != true ]; then
+  echo "P4 FAIL: $NAME exited; its log:" >&2
+  "$DOCKER" logs --tail 30 "$NAME" >&2 || true
+  exit 1
+fi
+if [ "$("$DOCKER" exec "${EXEC_AS[@]}" "$NAME" id -un 2>/dev/null)" != "$USER_NAME" ]; then
+  echo "P4 FAIL: uid $(id -u) is not user $USER_NAME in $NAME (the entrypoint did not create it, or another uid built it)" >&2
+  exit 1
 fi
 
 # As the harness will exec: the entrypoint's user, its HOME, Kit's asset cache, the outputs mount both ways.
 probe="p4-$(date +%s)"
-"$DOCKER" exec "${EXEC_AS[@]}" "$NAME" id
 "$DOCKER" exec "${EXEC_AS[@]}" "$NAME" sh -c "touch \"\$HOME/.$probe\" /tmp/Assets/.$probe && rm \"\$HOME/.$probe\" /tmp/Assets/.$probe" \
   || { echo "P4 FAIL: the exec user cannot write HOME or /tmp/Assets" >&2; exit 1; }
 "$DOCKER" exec "${EXEC_AS[@]}" "$NAME" sh -c "echo in > $WS/outputs/ours/$probe"

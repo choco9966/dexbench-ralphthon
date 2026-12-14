@@ -50,7 +50,7 @@ p0() {  # the host: GPU, docker + GPU in containers, disk, tools, network
 bg() {  # bg <step> <command...>: run in the background, exit code to <step>.rc
   local step=$1; shift
   rm -f "$LOGS/$step.rc"
-  nohup bash -c '"$@"; echo $? > "'"$LOGS/$step.rc"'"' _ "$@" > "$LOGS/$step.log" 2>&1 &
+  nohup bash -c 'rc=$1; shift; "$@"; echo $? > "$rc"' _ "$LOGS/$step.rc" "$@" </dev/null > "$LOGS/$step.log" 2>&1 &
   echo "  started $step in the background (pid $!): tail -f $LOGS/$step.log"
 }
 
@@ -68,7 +68,7 @@ p2() {  # DexBench at the pinned commit, its two source checkouts, then assets +
 
 p3() {  # the image: skip if it exists, else build in the background
   if "$DOCKER" image inspect "$IMAGE" >/dev/null 2>&1; then ok "image $IMAGE exists"; return; fi
-  bg P3 bash -c "cd '$DEX' && python3 docker/build.py --tag '$IMAGE' && python3 scripts/verify_reproducibility.py --check image --image '$IMAGE' || true"
+  bg P3 bash -c "cd '$DEX' && python3 docker/build.py --tag '$IMAGE' && { python3 scripts/verify_reproducibility.py --check image --image '$IMAGE' || echo 'image check failed (recorded only)'; }"
 }
 
 status() {
@@ -84,8 +84,12 @@ a0() {  # the agent side: Codex logged in and answering with the conductor's mod
   local model; model=$(sed -n 's/^model *= *"\(.*\)".*/\1/p' "$REPO/conductor.toml" 2>/dev/null | head -1)
   codex --version >/dev/null 2>&1 && ok "codex $(codex --version 2>/dev/null)" || { bad "codex"; return; }
   [ -n "$model" ] && ok "conductor.toml model $model" || { bad "no model in conductor.toml"; return; }
-  if to 180 codex exec -m "$model" --skip-git-repo-check "Reply with the single word READY." 2>&1 | grep -q READY; then
-    ok "codex exec with $model"; else bad "codex exec with $model"; fix "codex login / model name / usage limit"; fi
+  # the answer (42ZETA) is not in the prompt, which codex exec echoes; no pipe (grep -q + pipefail = SIGPIPE)
+  local out rc=0
+  out=$(to 180 codex exec -m "$model" --skip-git-repo-check \
+        "Add 17 and 25. Reply with the digits followed by the word ZETA, no space, nothing else." 2>&1) || rc=$?
+  if [ "$rc" -eq 0 ] && [[ "$out" == *42ZETA* ]]; then ok "codex exec with $model"; else
+    bad "codex exec with $model (exit $rc)"; fix "codex login / model name / usage limit"; echo "$out" | tail -5; fi
   [ -f "$HOME/.codex/goals_1.sqlite" ] && ok "goal store" || echo "  INFO no ~/.codex/goals_1.sqlite yet (created by the first /goal)"
 }
 
@@ -94,13 +98,16 @@ p4() { bash "$REPO/scripts/site/start_container.sh" "$IMAGE" "$DEX" --name "$NAM
 p5() {  # the package, then DexBench's GPU smoke with l2's physics backend (Newton)
   dexec /isaac-sim/python.sh -c "import dexbench_arena; dexbench_arena.register_components()" \
     && ok "dexbench_arena registers" || { bad "import dexbench_arena"; fix "image or PYTHONPATH"; return; }
-  local out; out=$(to 1200 "$DOCKER" exec "${EXEC_AS[@]}" -w "$WS" "$NAME" /isaac-sim/python.sh \
-    /opt/dexbench-smoke-simulation.py --viz none --enable_cameras --device cuda:0 --presets newton 2>&1)
-  echo "$out" | tail -5
-  echo "$out" | grep -q 'SIMULATION_GPU_SMOKE=' && ok "GPU smoke (newton)" || { bad "GPU smoke (newton)"; fix "driver / RTX: ask the organizers"; }
+  local out rc=0
+  out=$(to 1200 "$DOCKER" exec "${EXEC_AS[@]}" -w "$WS" "$NAME" /isaac-sim/python.sh \
+    /opt/dexbench-smoke-simulation.py --viz none --enable_cameras --device cuda:0 --presets newton 2>&1) || rc=$?
+  printf '%s\n' "$out" > "$LOGS/P5b.log"; tail -5 "$LOGS/P5b.log"
+  if [ "$rc" -eq 0 ] && [[ "$out" == *SIMULATION_GPU_SMOKE=* ]]; then ok "GPU smoke (newton)"; else
+    bad "GPU smoke (newton), exit $rc (see $LOGS/P5b.log)"; fix "driver / RTX: ask the organizers"; fi
 }
 
 p6() {  # l2's cell without episodes, then one row with DexBench's own HoldPose (none of our policy code)
+  [ -f "$REPO/harness.toml" ] || { bad "no harness.toml"; fix "cp harness.example.toml harness.toml (P4 prints the values)"; return; }
   dexec /isaac-sim/python.sh scripts/evaluation/run_benchmark_cell.py --task l2 --cell train --version v1 \
     --model ours-preflight --model-entry '{"key":"ours-preflight","label":"ours-preflight","note":"P6","policy":{"type":"dexbench_arena.policy.hold_pose_policy.HoldPosePolicy"}}' \
     --slices '{"train_0":[0,1]}' --checkpoint preflight --prepare_only --output "$WS/outputs/ours/preflight-$(date +%s)" \
@@ -119,17 +126,23 @@ one() {
 
 case "${1:-}" in
   -h|--help|"") sed -n 2,8p "$0"; exit 0 ;;
+  --from) case "${2:-}" in P4|P5|P6) ;; *) echo "--from takes P4, P5 or P6, not '${2:-}'" >&2; exit 2 ;; esac ;;
 esac
-exec > >(tee -a "$LOGS/steps.log") 2>&1   # everything also goes to the log, as it happens
-if [ "$1" = --from ]; then
-  go=0
-  for s in P4 P5 P6; do
-    [ "$s" = "${2:?--from needs P4, P5 or P6}" ] && go=1
-    [ $go = 1 ] || continue
-    one "$s"
-    [ $FAILED = 0 ] || { echo "stopped at $s"; exit 1; }
-  done
-else
-  one "$1"
-fi
-exit $FAILED
+
+main() {
+  if [ "$1" = --from ]; then
+    local go=0 s
+    for s in P4 P5 P6; do
+      [ "$s" = "$2" ] && go=1
+      [ $go = 1 ] || continue
+      one "$s"
+      [ $FAILED = 0 ] || { echo "stopped at $s"; return 1; }
+    done
+  else
+    one "$1"
+  fi
+  return $FAILED
+}
+
+main "$@" 2>&1 | tee -a "$LOGS/steps.log"   # shown as it happens and kept
+exit "${PIPESTATUS[0]}"

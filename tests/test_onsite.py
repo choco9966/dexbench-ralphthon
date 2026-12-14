@@ -98,8 +98,9 @@ def test_site_gates_run_fresh(cfg, monkeypatch):
 
 class _Agent:
     """Writes a ledger line and the HANDOFF on its second poll, then reports complete."""
-    def __init__(self, cfg, final="complete", write=True):
+    def __init__(self, cfg, final="complete", write=True, run_status="ok"):
         self.cfg, self.final, self.write, self.polls, self.stopped, self.goal = cfg, final, write, 0, False, None
+        self.run_status = run_status
 
     def start(self, strategy, goal):
         self.goal = (strategy, goal)
@@ -109,7 +110,8 @@ class _Agent:
         if self.polls == 2 and self.write:
             self.cfg.results_dir.mkdir(exist_ok=True)
             with (self.cfg.results_dir / "dev.jsonl").open("a") as f:
-                f.write('{"run_id": "g6"}\n')
+                f.write(json.dumps({"run_id": "g6", "strategy": "s0-smoke", "status": self.run_status,
+                                    "planned": 2, "completed": 2 if self.run_status == "ok" else 0}) + "\n")
             (self.cfg.repo / "strategies/s0-smoke/HANDOFF.md").write_text("```yaml\nstrategy: s0-smoke\n```\n")
         return self.final if self.polls >= 2 else "active"
 
@@ -145,3 +147,13 @@ def test_g6_times_out_with_the_screen(cfg):
     clock, sleep = _clock()
     out = O.g6(cfg, agent, timeout_s=60, clock=clock, sleep=sleep)
     assert not out["pass"] and "approval" in out["screen_tail"] and agent.stopped
+
+
+def test_g6_fails_fast_when_the_smoke_failed_or_never_ran(cfg):
+    import shutil
+    from pathlib import Path
+    shutil.copytree(Path(__file__).resolve().parents[1] / "prompts", cfg.repo / "prompts", dirs_exist_ok=True)
+    for agent in (_Agent(cfg, run_status="infra_fail"), _Agent(cfg, write=False)):
+        clock, sleep = _clock()
+        out = O.g6(cfg, agent, poll_s=10, clock=clock, sleep=sleep)
+        assert not out["pass"] and out["status"] == "complete" and out["wall_s"] <= 30 and "screen_tail" in out

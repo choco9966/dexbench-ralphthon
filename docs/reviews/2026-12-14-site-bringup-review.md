@@ -25,3 +25,18 @@
 | 19 | G·C | T4(Python 사다리 + 시험)는 무거움. 셸 스크립트로 축소 | — | 채택. `scripts/site/preflight.sh`(단계 함수, `--from`, 로그·종료 코드) |
 | 20 | C | 가짜 평가기로 Mac에서 G6 고리(장부, goal 완료, 시간 초과)를 미리 시험 | — | 채택. 11:17 이후 실제 Codex + 가짜 docker로 리허설 |
 | 21 | G·C | 판단 기준을 미리 정함: 이미지 빌드 포기 시각, tmux 실패 시 exec 전환, 시간이 모자랄 때 G3·G4 생략 | — | 채택. 08:30 운영진 확인, 09:20 기반 이미지 pull이 안 끝났으면 운영진 요청. tmux 5분 실패 시 exec. 10:30이 넘으면 통과한 경로로 출발 |
+
+## 코드 검수 (Gemini, 브랜치 diff) 와 자체 발견
+
+| # | 지적 | 반영 |
+|---|---|---|
+| C1 | P3 `build && verify \|\| true`: 빌드가 실패해도 exit 0 | 검사만 묶음 `{ verify \|\| echo …; }` (Claude도 같은 것 발견) |
+| C2 | A0: `codex exec`가 프롬프트를 출력에 다시 보여 줘 `READY`가 거기서 맞음(Claude 발견). `grep -q` + pipefail = SIGPIPE로 거짓 실패(Gemini) | 답 `42ZETA`가 프롬프트에 없음. 출력을 변수로 받고 종료 코드와 패턴을 따로 검사 |
+| C3 | P5: 스모크 종료 코드를 무시. 큰 로그 + `grep -q` SIGPIPE | 종료 코드 0 + 표식. 로그는 `P5b.log` |
+| C4 | P4: `sleep 3`은 엔트리포인트의 useradd와 경합. 숫자 uid는 `id`를 그냥 통과. 마운트 비교가 부분 일치 | 최대 60초 동안 `id -un` = 호스트 사용자를 기다림. 재사용은 outputs·assets·home 마운트를 공백 경계로 각각 비교 |
+| C5 | `nohup` stdin이 비-TTY SSH를 붙잡음. 프로세스 치환 tee를 기다리지 않음 | `</dev/null`, rc 경로는 인자로. `main … \| tee`, `exit ${PIPESTATUS[0]}` |
+| C6 | `--from P2`가 아무것도 안 돌고 exit 0 | P4·P5·P6만 받고 그 밖은 exit 2 |
+| C7 | P6: harness.toml이 없으면 harness.run이 다른 경로를 봄 | 없으면 FAIL + 고칠 곳 |
+| C8 | G6: 실패한 smoke 줄도 통과. complete인데 줄이 없으면 15분을 다 기다림 | 새 줄 중 s0-smoke ok·완료 행이 있어야 통과. complete면 바로 판정 |
+
+`uv run pytest`: 152 passed.

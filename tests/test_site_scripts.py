@@ -101,3 +101,14 @@ def test_p5_runs_the_newton_gpu_smoke_as_the_host_user(site):
 def test_from_stops_at_the_first_failed_step(site):
     done = _pre(site, "--from", "P5", FAKE_EXEC_STDOUT="ImportError", FAKE_EXEC_RC="1")
     assert done.returncode == 1 and "stopped at P5" in done.stdout and "== P6" not in done.stdout
+
+
+def test_from_rejects_a_step_it_does_not_run(site):
+    done = _pre(site, "--from", "P2")
+    assert done.returncode == 2 and "P4, P5 or P6" in done.stderr
+
+
+def test_p5_fails_when_the_smoke_exits_nonzero_even_with_its_marker(site):
+    done = _pre(site, "P5", FAKE_EXEC_STDOUT="SIMULATION_GPU_SMOKE={} then a crash", FAKE_SMOKE_RC="3")
+    assert done.returncode == 1 and "PASS dexbench_arena registers" in done.stdout and "exit 3" in done.stdout
+

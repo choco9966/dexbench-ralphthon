@@ -110,13 +110,20 @@ def g6(cfg: HarnessConfig, driver, timeout_s: float = 900, poll_s: float = 10, c
             status = driver.status()
             if status in ("blocked", "usage_limited", "budget_limited"):
                 break
-            if status == "complete" and _lines(ledger) > before:
-                return {"pass": True, "status": status, "new_lines": _lines(ledger) - before,
-                        "wall_s": round(clock() - start, 1)}
-        out = {"pass": False, "status": status, "new_lines": _lines(ledger) - before,
-               "wall_s": round(clock() - start, 1)}
+            if status == "complete":
+                break
+        new = []
+        for line in (ledger.read_text().splitlines()[before:] if ledger.is_file() else []):
+            try:
+                new.append(json.loads(line))
+            except ValueError:
+                pass
+        smoke_ok = any(r.get("strategy") == "s0-smoke" and r.get("status") == "ok" and r.get("planned")
+                       and r.get("completed") == r.get("planned") for r in new)
+        out = {"pass": status == "complete" and smoke_ok, "status": status, "new_lines": len(new),
+               "smoke_ok": smoke_ok, "wall_s": round(clock() - start, 1)}
         screen = getattr(driver, "screen", None)
-        if screen:
+        if not out["pass"] and screen:
             out["screen_tail"] = screen()[-1500:]
         return out
     finally:

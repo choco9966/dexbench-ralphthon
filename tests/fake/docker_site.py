@@ -16,7 +16,8 @@ if argv[0] == "inspect":
     elif "Image" in fmt:
         print(os.environ["FAKE_IMAGE"] if state != "other" else "someone/else:1")
     elif "Mounts" in fmt:
-        print(f"{os.environ['FAKE_DEX']}/outputs ")
+        dex, home = os.environ["FAKE_DEX"], os.environ["HOME"]
+        print(f"{home}/.cache/dexbench_arena/external/home {dex}/assets {dex}/outputs {dex}/outputs/db_conditions ")
     sys.exit(0)
 if argv[0] == "run":
     open(os.environ["FAKE_LOG"] + ".started", "w").close()
@@ -26,7 +27,8 @@ if argv[0] == "logs":
     sys.exit(0)
 if argv[0] == "exec" and "FAKE_EXEC_STDOUT" in os.environ:   # stand in for /isaac-sim/python.sh
     print(os.environ["FAKE_EXEC_STDOUT"])
-    sys.exit(int(os.environ.get("FAKE_EXEC_RC", "0")))
+    smoke = any("dexbench-smoke-simulation" in a for a in argv)
+    sys.exit(int(os.environ.get("FAKE_SMOKE_RC" if smoke else "FAKE_EXEC_RC", "0")))
 if argv[0] == "exec":
     rest, i = argv[1:], 0
     while rest[i].startswith("-"):
