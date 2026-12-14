@@ -1,0 +1,7 @@
+# path is rewritten by the conductor from the site gates (A -> inproc, B -> server).
+path = "inproc"
+policy = "policy.main:Policy"
+flags = { skills = true }
+max_smoke = 5
+max_dev = 2
+time_box_min = 45
