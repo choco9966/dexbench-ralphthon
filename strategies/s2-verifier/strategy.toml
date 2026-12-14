@@ -1,0 +1,6 @@
+path = "inproc"
+policy = "policy.main:Policy"
+flags = { skills = true, verifier = true }
+max_smoke = 3
+max_dev = 2
+time_box_min = 35
