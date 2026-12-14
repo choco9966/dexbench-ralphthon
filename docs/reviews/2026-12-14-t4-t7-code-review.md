@@ -66,3 +66,13 @@ Gemini는 R2·R3·R5·R6·R8·R9·R10이 맞게 고쳐졌다고 봤고, R1·R4·
 | 부수 | S5의 steer `B`가 l2 점수 | 맞음 | S5는 `B = None`. 코드 기반(`best/<src>`)은 그대로 둠 |
 
 `uv run pytest`: 128 passed.
+
+## 리허설 시험에서 찾은 것 (Claude)
+
+S1→S4를 가짜 Codex로 끝까지 돌리는 시험(`test_rehearsal_s1_to_s4_carries_policy_and_handoffs`)을 추가했다. 이 시험에서 결함 하나가 나왔다.
+
+- 에이전트가 `git add -A`로 `results/dev.jsonl`을 자기 브랜치에 커밋하면, 다음 전략으로 넘어가며 `checkout -B`를 할 때 git이 장부 파일을 지운다. 그러면 다음 전략의 입장 검사가 기록 0건을 보고 SKIPPED를 낸다(S3에서 재현됨).
+- 반영: `.gitignore`에 `results/`를 넣었다(지금도 추적되는 파일은 없다). 또 `prepare_branch`가 브랜치를 바꾼 뒤 `guard.restore_ledgers`로 장부를 그림자 사본에서 되살린다.
+- 이 시험은 아래도 함께 확인한다. 각 `strategy/<s>`가 `start/<s>`에서 시작하는지, S4의 시작 트리에 S1–S3의 `policy/` 파일과 HANDOFF가 모두 있는지, S5는 SKIPPED가 되고 done에 기록되지 않는지.
+
+`uv run pytest`: 129 passed.

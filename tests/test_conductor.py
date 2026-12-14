@@ -603,3 +603,44 @@ def test_s5_preflight_follows_the_gate_path_and_stages_code_for_path_a(crepo, mo
     assert ok, why
     assert (cfg.host_out_root / "code" / sha / "policy").is_dir()
     assert "PYTHONPATH" in (cfg.repo.parent / "docker.log").read_text()
+
+
+def test_rehearsal_s1_to_s4_carries_policy_and_handoffs(crepo, monkeypatch):
+    """A fake Codex per strategy: commits a policy file, records one valid dev, tags best/<s>, completes."""
+    _gitenv(monkeypatch)
+    scores = {"s1-skills": 4, "s2-verifier": 6, "s3-astra-recovery": 7, "s4-perception": 8}
+
+    def dev_rows(strategy, n):  # grasp misses for S2's entry, position misses (S4's entry) in S3's run
+        ft = "place_off_conveyor" if strategy == "s3-astra-recovery" else "grasp_miss"
+        stage = "PLACE" if ft == "place_off_conveyor" else "GRASP"
+        return [{"success": i < n, "failure_type": None if i < n else ft, "stage": "SETTLE" if i < n else stage,
+                 "run": "train_0", "index": i} for i in range(10)]
+
+    class Agent(FakeDriver):
+        def start(self, strategy, goal_line):
+            self.goal, self.strategy, self.polls = goal_line, strategy, 0
+            assert git(crepo, "rev-parse", "--abbrev-ref", "HEAD") == f"strategy/{strategy}"
+            (crepo / "policy" / f"{strategy}.py").write_text("x\n")
+            (crepo / "strategies" / strategy).mkdir(parents=True, exist_ok=True)
+            (crepo / "strategies" / strategy / "HANDOFF.md").write_text(
+                f"```yaml\nstrategy: {strategy}\noutcome: TARGET_MET\nbest_ref: best/{strategy}\n```\n")
+            from harness.guard import append_ledger
+            append_ledger(crepo, crepo / "results/dev.jsonl", json.dumps(
+                rec(strategy, "dev", scores[strategy], rows=dev_rows(strategy, scores[strategy]), run_id=f"{strategy}-dev")))
+            git(crepo, "add", "-A"); git(crepo, "commit", "-q", "-m", f"{strategy} work")   # a careless agent: results/ too
+            git(crepo, "tag", f"best/{strategy}")
+
+        def status(self):
+            return "complete"
+
+    plan = C.Plan(order=["s1-skills", "s2-verifier", "s3-astra-recovery", "s4-perception", "s5-h1-planb"],
+                  model="m", sec_per_episode=60, poll_s=0, astra_ok=True, policy_path="A")
+    cond, _ = make(crepo, Agent([]), plan=plan)
+    assert cond.run_all() == "DONE"
+    done = json.loads((crepo / "runs/conductor_done.json").read_text())["done"]
+    assert done == {s: "NEXT" for s in scores}                      # S5 skipped (no infra loss), not recorded
+    for s in scores:                                                 # each branch started from the previous best
+        assert git(crepo, "rev-parse", f"start/{s}") in git(crepo, "rev-list", f"strategy/{s}")
+    tree = git(crepo, "ls-tree", "-r", "--name-only", "start/s4-perception")
+    assert all(f"policy/{s}.py" in tree for s in ("s1-skills", "s2-verifier", "s3-astra-recovery"))
+    assert all(f"strategies/{s}/HANDOFF.md" in tree for s in ("s1-skills", "s2-verifier", "s3-astra-recovery"))

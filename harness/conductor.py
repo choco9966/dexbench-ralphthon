@@ -548,6 +548,9 @@ def prepare_branch(repo: Path, strategy: str, base_ref: str, policy_path: str | 
             notes.append(f"strategy.toml path set to {want}")
     elif not toml.is_file():
         notes.append(f"no strategies/{strategy}/strategy.toml")
+    from harness.guard import restore_ledgers
+    if restore_ledgers(repo):  # an agent committed results/ on its branch: the checkout above deleted the ledger
+        notes.append("restored results/ ledgers from their shadow")
     _git(repo, "add", "-A", "--", *[d for d in OWN if (repo / d).exists()], check=False)
     _git(repo, "commit", "-q", "--no-verify", "-m", f"start {strategy}: harness {root_ref}, policy {base_ref}",
          check=False)
