@@ -1,0 +1,7 @@
+# Inherits the best of S1–S3, so every earlier flag stays on; code that lacks a feature ignores its flag.
+path = "inproc"
+policy = "policy.main:Policy"
+flags = { skills = true, verifier = true, astra = true, perception = true }
+max_smoke = 2
+max_dev = 2
+time_box_min = 30
