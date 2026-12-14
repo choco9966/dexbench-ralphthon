@@ -26,6 +26,7 @@ from typing import Any, Literal, Mapping
 
 from harness import guard
 from harness.budget import Ledger
+from harness.frames import run_frames
 
 Tier = Literal["smoke", "dev", "dev-ext", "holdout", "full"]
 SLICES: dict[str, dict[str, list[int]] | None] = {
@@ -357,6 +358,11 @@ def run_cell(spec: RunSpec, cfg: HarnessConfig) -> RunRecord:
     run_dir = cfg.runs_dir / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "failures.md").write_text(failures_markdown(rows))
+    if spec.tier not in HIDDEN_TIERS:
+        try:
+            run_frames(out_h / "arena", run_dir / "frames")
+        except Exception as error:  # frames are a convenience; never fail a run over them
+            (run_dir / "frames_error.txt").write_text(repr(error))
     guard.append_ledger(cfg.repo, _ledger(cfg, spec.tier), json.dumps(asdict(rec), ensure_ascii=False))
     return rec
 
