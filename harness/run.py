@@ -41,6 +41,7 @@ PILOT_ROWS = 20   # a registered Astra model's pilot: v1 rows [0, 10) of each Ru
 TOKEN_ENV = "DEXBENCH_POLICY_API_TOKEN"
 TOKEN_PLACEHOLDER = "${oc.env:DEXBENCH_POLICY_API_TOKEN,null}"
 SERVER_CLIENT = "dexbench_arena_cosmos.policy.cosmos3_joint_policy.Cosmos3JointPolicy"
+INPROC_ADAPTER = "policy.inproc.InprocPolicy"  # runs spec.policy ("module:Class") in the benchmark process
 ASTRA_LEDGER = "astra_ledger.jsonl"   # under the mounted outputs root, shared by host and container
 STAGES = ("APPROACH", "GRASP", "LIFT_VERIFY", "EXTRACT", "TRANSFER", "LOWER", "SETTLE")
 SERVER_ENV_KEEP = ("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "VIRTUAL_ENV", "CUDA_VISIBLE_DEVICES")
@@ -152,7 +153,7 @@ def model_entry(spec: RunSpec, cfg: HarnessConfig) -> dict | None:
         policy = {"type": SERVER_CLIENT, "remote_url": f"http://{cfg.server_host}:{cfg.server_port}",
                   "remote_api_token": TOKEN_PLACEHOLDER, "policy_device": "cpu"}
     else:
-        policy = {"type": spec.policy}
+        policy = {"type": INPROC_ADAPTER, "served": spec.policy, "policy_device": "cpu"}
     return {"key": model_key(spec), "label": model_key(spec), "note": f"strategy {spec.strategy}", "policy": policy}
 
 

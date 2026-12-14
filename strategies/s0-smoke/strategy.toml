@@ -1,0 +1,7 @@
+# Gate G2: path B (kit server on the host) holding still.
+path = "server"
+policy = "policy.s0:HoldPose16"
+flags = {}
+max_smoke = 3
+max_dev = 0
+time_box_min = 20
