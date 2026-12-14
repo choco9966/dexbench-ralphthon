@@ -4,7 +4,7 @@
 
 ## 0. 전날 (사람)
 
-- [ ] PR을 쌓인 순서대로 `main`에 머지한다: #11 → #12 → #20 → #21 → #22 → #23 → #24 → #25 → #26 → #27 → #28. 전략 초안 PR #29–#34는 머지하지 않는다. 브랜치 `strategy/*`는 그대로 두며, conductor가 여기서 `strategies/<id>/`를 가져간다.
+- [x] 하네스 PR은 모두 `main`에 머지되어 있다(#11–#28, #36, #39, #40). 전략 PR #29–#34는 머지하지 않는다. 브랜치 `strategy/*`는 그대로 두며, conductor가 여기서 `strategies/<id>/`(strategy.toml, HANDOFF)를 가져간다. 목표문은 `main`의 `prompts/goals/<id>.md`다.
 - [ ] OpenAI 프로젝트 지출 한도를 걸어 둔다(예: $50). 하네스 장부(`harness/budget.py`)는 정책 코드 안의 호출만 막는다. 키가 정책 프로세스 환경에 있으므로 이것만으로는 완전히 막을 수 없다.
 - [ ] 노트북에서 `uv run pytest -q`가 통과하는지 확인한다.
 
@@ -126,10 +126,10 @@ tmux -L dexbench kill-server 2>/dev/null; tmux new -s conductor 'uv run python -
 
 ## 6. 12:30 판단
 
-단계별 도달로 판단한다(성공 0 여부가 아니다). `results/dev.jsonl` 행의 `stage`와 `failures.md`를 본다.
+단계별 도달로 판단한다(성공 0 여부가 아니다). `runs/<run_id>/failures.md`의 첫 표(벤치 기록: `bench_stage`, `terminated_by`)를 본다. 정책 trace의 `stage`는 정책이 스스로 믿은 것이라 참고만 한다.
 
-- 파지·들기까지 가면 그대로 둔다.
-- IK 경로 자체가 안 되면(APPROACH에서 전부 실패) 경로 A↔B를 바꾼다. `conductor.toml`에 `policy_path`를 쓰고 `runs/conductor_state.json`을 지운 뒤 다시 띄운다.
+- 벤치가 LIFTED 이상을 기록하면 그대로 둔다.
+- IK 경로 자체가 안 되면(벤치 NONE, trace도 APPROACH에서 전부 실패) 경로 A↔B를 바꾼다. `conductor.toml`에 `policy_path`를 쓰고 `runs/conductor_state.json`을 지운 뒤 다시 띄운다.
 - l2 환경이 막혀 infra_fail이 반복되면 conductor가 S5로 간다. 사람은 `[slices]`만 채운다(5절).
 
 ## 7. 최종 평가 (동결 직후, 사람)
